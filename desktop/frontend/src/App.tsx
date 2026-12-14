@@ -32,6 +32,7 @@ const KITS = ["Без аксессуаров", "Зарядка", "Коробка
 const PAGE = 6;
 const HISTORY_PAGE = 30;
 const CHAT_PAGE = 50;
+const CHAT_FETCH = 100;
 const LIST_POLL_MS = 8000;
 const CHAT_POLL_MS = 4000;
 const MAX_AMOUNT = 2147483647;
@@ -126,12 +127,14 @@ export default function App() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const listReq = useRef({ q: "", status: "", limit: PAGE, offset: 0 });
+  const listGen = useRef(0);
 
   useEffect(() => {
     document.documentElement.style.setProperty("--accent", settings.color || "#2F6FED");
   }, [settings.color]);
 
   async function load(q: string, status: string, limit: number, offset: number, silent = false) {
+    const gen = ++listGen.current;
     listReq.current = { q, status, limit, offset };
     if (!silent) setError("");
     try {
@@ -140,15 +143,16 @@ export default function App() {
         api.Settings(),
         api.AssetBase(),
       ]);
+      if (gen !== listGen.current) return;
       setOrders(list.orders || []);
       setMatched(list.matched || 0);
       setCounts(list.counts || { total: 0, inWork: 0, ready: 0, issued: 0 });
       setSettings(st);
       setBase(origin);
     } catch (e) {
-      if (!silent) setError(textOf(e));
+      if (gen === listGen.current && !silent) setError(textOf(e));
     } finally {
-      setLoading(false);
+      if (gen === listGen.current) setLoading(false);
     }
   }
 
@@ -293,23 +297,19 @@ function Orders(props: {
   const [filters, setFilters] = useState(false);
   const [page, setPage] = useState(1);
   const pageSize = view === "history" ? HISTORY_PAGE : PAGE;
-  const filterKey = `${props.query}\0${status}\0${view}`;
-  const seenFilter = useRef(filterKey);
-  let activePage = page;
-  if (seenFilter.current !== filterKey) {
-    seenFilter.current = filterKey;
-    activePage = 1;
-    if (page !== 1) setPage(1);
-  }
   const filtered = props.orders;
   const pages = Math.max(1, Math.ceil(props.matched / pageSize));
   const slice = filtered;
-  const shownFrom = filtered.length === 0 ? 0 : (activePage - 1) * pageSize + 1;
-  const shownTo = (activePage - 1) * pageSize + filtered.length;
+  const shownFrom = filtered.length === 0 ? 0 : (page - 1) * pageSize + 1;
+  const shownTo = (page - 1) * pageSize + filtered.length;
 
   useEffect(() => {
-    props.onLoad(status, pageSize, (activePage - 1) * pageSize);
+    props.onLoad(status, pageSize, (page - 1) * pageSize);
   }, [props.query, status, page, view]);
+
+  useEffect(() => {
+    if (!props.loading && props.orders.length === 0 && page > 1) setPage(1);
+  }, [props.loading, props.orders.length, page]);
 
   const groups = useMemo(() => {
     const map = new Map<string, Order[]>();
@@ -339,17 +339,17 @@ function Orders(props: {
       </div>
       <div className="toolbar">
         <div className="tabs">
-          <button className={view === "all" ? "on" : ""} onClick={() => setView("all")}>Все заказы <em>{props.counts.total}</em></button>
-          <button className={view === "history" ? "on" : ""} onClick={() => setView("history")}>История по дням</button>
+          <button className={view === "all" ? "on" : ""} onClick={() => { setPage(1); setView("all"); }}>Все заказы <em>{props.counts.total}</em></button>
+          <button className={view === "history" ? "on" : ""} onClick={() => { setPage(1); setView("history"); }}>История по дням</button>
         </div>
-        <input className="search" placeholder="Поиск по заказам" value={props.query} onChange={(e) => props.onQuery(e.target.value)} />
+        <input className="search" placeholder="Поиск по заказам" value={props.query} onChange={(e) => { setPage(1); props.onQuery(e.target.value); }} />
         <div className="filters">
           <button className="btn ghost" onClick={() => setFilters((v) => !v)}>Фильтры</button>
           {filters && (
             <div className="menu">
-              <button className={status === "" ? "on" : ""} onClick={() => { setStatus(""); setFilters(false); }}>Все статусы</button>
+              <button className={status === "" ? "on" : ""} onClick={() => { setPage(1); setStatus(""); setFilters(false); }}>Все статусы</button>
               {STATUSES.map((item) => (
-                <button key={item} className={status === item ? "on" : ""} onClick={() => { setStatus(item); setFilters(false); }}>{item}</button>
+                <button key={item} className={status === item ? "on" : ""} onClick={() => { setPage(1); setStatus(item); setFilters(false); }}>{item}</button>
               ))}
             </div>
           )}
@@ -676,6 +676,9 @@ function ChatDesk(props: { selectedId: string; onSelect: (id: string) => void; o
   const [needle, setNeedle] = useState("");
   const [ready, setReady] = useState(false);
   const dialogsRef = useRef<Order[]>([]);
+  const chatGen = useRef(0);
+  const needleRef = useRef("");
+  needleRef.current = needle;
   const id = props.selectedId || dialogs[0]?.id || "";
   const order = dialogs.find((o) => o.id === id) || (pinned?.id === id ? pinned : undefined);
 
@@ -691,17 +694,44 @@ function ChatDesk(props: { selectedId: string; onSelect: (id: string) => void; o
 
   useEffect(() => {
     let stop = false;
-    const pull = (limit: number) => api.ListOrders(needle, "", limit, 0).then((res) => {
-      if (stop) return;
-      remember((res.orders || []) as Order[]);
-      setMatched(res.matched || 0);
-    });
-    pull(CHAT_PAGE).catch((e) => { if (!stop) props.onError(textOf(e)); }).finally(() => { if (!stop) setReady(true); });
+    dialogsRef.current = [];
+    async function refresh(have: number) {
+      const gen = ++chatGen.current;
+      const count = Math.max(have, CHAT_PAGE);
+      try {
+        const jobs = [];
+        for (let offset = 0; offset < count; offset += CHAT_FETCH) {
+          jobs.push(api.ListOrders(needle, "", Math.min(CHAT_FETCH, count - offset), offset));
+        }
+        const results = await Promise.all(jobs);
+        if (stop || gen !== chatGen.current) return;
+        const seen = new Set<string>();
+        const merged: Order[] = [];
+        let total = 0;
+        for (const res of results) {
+          total = res.matched || 0;
+          for (const order of (res.orders || []) as Order[]) {
+            if (seen.has(order.id)) continue;
+            seen.add(order.id);
+            merged.push(order);
+          }
+        }
+        remember(merged);
+        setMatched(total);
+      } catch (e) {
+        if (stop || gen !== chatGen.current) return;
+        throw e;
+      }
+    }
+    refresh(CHAT_PAGE).catch((e) => { if (!stop) props.onError(textOf(e)); }).finally(() => { if (!stop) setReady(true); });
     const timer = window.setInterval(() => {
-      const have = Math.max(CHAT_PAGE, dialogsRef.current.length);
-      pull(Math.min(100, have)).catch(() => {});
+      refresh(Math.max(dialogsRef.current.length, CHAT_PAGE)).catch(() => {});
     }, LIST_POLL_MS);
-    return () => { stop = true; window.clearInterval(timer); };
+    return () => {
+      stop = true;
+      chatGen.current += 1;
+      window.clearInterval(timer);
+    };
   }, [needle]);
 
   useEffect(() => {
@@ -719,14 +749,24 @@ function ChatDesk(props: { selectedId: string; onSelect: (id: string) => void; o
   useEffect(() => {
     if (!id) return;
     let stop = false;
-    const tick = () => api.Messages(id).then((list) => { if (!stop) setMessages(list || []); });
+    let gen = 0;
+    const tick = () => {
+      const mine = ++gen;
+      return api.Messages(id).then((list) => {
+        if (!stop && mine === gen) setMessages(list || []);
+      });
+    };
     tick().catch((e) => { if (!stop) props.onError(textOf(e)); });
     const timer = window.setInterval(() => { tick().catch(() => {}); }, CHAT_POLL_MS);
     return () => { stop = true; window.clearInterval(timer); };
   }, [id]);
 
   async function more() {
-    const res = await api.ListOrders(needle, "", CHAT_PAGE, dialogsRef.current.length);
+    const q = needleRef.current;
+    const offset = dialogsRef.current.length;
+    const res = await api.ListOrders(q, "", CHAT_PAGE, offset);
+    if (q !== needleRef.current) return;
+    chatGen.current += 1;
     const seen = new Set(dialogsRef.current.map((o) => o.id));
     const extra = ((res.orders || []) as Order[]).filter((o) => !seen.has(o.id));
     remember([...dialogsRef.current, ...extra]);
