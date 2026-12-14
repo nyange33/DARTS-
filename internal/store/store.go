@@ -1,0 +1,668 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"math/big"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/nyange33/darts/internal/phone"
+	"github.com/nyange33/darts/internal/status"
+)
+
+type InputError struct{ Msg string }
+
+func (e InputError) Error() string { return e.Msg }
+
+var ErrNotFound = errors.New("не найдено")
+
+type Order struct {
+	ID              string     `json:"id"`
+	Number          string     `json:"number"`
+	ClientName      string     `json:"clientName"`
+	Phone           string     `json:"phone,omitempty"`
+	Model           string     `json:"model"`
+	SerialNumber    string     `json:"serialNumber,omitempty"`
+	Kit             string     `json:"kit,omitempty"`
+	Fault           string     `json:"fault,omitempty"`
+	DiagnosisAmount int        `json:"diagnosisAmount"`
+	RepairAmount    int        `json:"repairAmount"`
+	Total           int        `json:"total"`
+	PriceConfirmed  bool       `json:"priceConfirmed"`
+	Status          string     `json:"status"`
+	Phrase          string     `json:"phrase,omitempty"`
+	PhotoURL        string     `json:"photoUrl,omitempty"`
+	CreatedAt       time.Time  `json:"createdAt"`
+	IssuedAt        *time.Time `json:"issuedAt,omitempty"`
+}
+
+type Message struct {
+	ID        string    `json:"id"`
+	Author    string    `json:"author"`
+	Body      string    `json:"body"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+type Review struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Body      string    `json:"body"`
+	Stars     int       `json:"stars"`
+	Published bool      `json:"published"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+type Settings struct {
+	Name    string `json:"name"`
+	Color   string `json:"color"`
+	Address string `json:"address"`
+	LogoURL string `json:"logoUrl,omitempty"`
+}
+
+type Counts struct {
+	Total  int `json:"total"`
+	InWork int `json:"inWork"`
+	Ready  int `json:"ready"`
+	Issued int `json:"issued"`
+}
+
+type CreateInput struct {
+	ClientName      string `json:"clientName"`
+	Phone           string `json:"phone"`
+	Model           string `json:"model"`
+	SerialNumber    string `json:"serialNumber"`
+	Kit             string `json:"kit"`
+	Fault           string `json:"fault"`
+	DiagnosisAmount int    `json:"diagnosisAmount"`
+	RepairAmount    int    `json:"repairAmount"`
+}
+
+type Store struct {
+	pool *pgxpool.Pool
+}
+
+func Open(ctx context.Context, databaseURL string) (*Store, error) {
+	pool, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{pool: pool}
+	if err := s.migrate(ctx); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() { s.pool.Close() }
+
+func (s *Store) migrate(ctx context.Context) error {
+	_, err := s.pool.Exec(ctx, `
+CREATE TABLE IF NOT EXISTS settings (
+    id int PRIMARY KEY CHECK (id = 1),
+    name text NOT NULL,
+    color text NOT NULL,
+    address text NOT NULL DEFAULT '',
+    logo_path text NOT NULL DEFAULT ''
+);
+INSERT INTO settings (id, name, color, address) VALUES (1, 'Поток', '#2F6FED', '')
+ON CONFLICT (id) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS orders (
+    id uuid PRIMARY KEY,
+    public_number text NOT NULL UNIQUE,
+    client_name text NOT NULL,
+    phone_digits text NOT NULL,
+    model text NOT NULL,
+    serial_number text NOT NULL DEFAULT '',
+    kit text NOT NULL DEFAULT '',
+    fault text NOT NULL,
+    diagnosis_amount int NOT NULL,
+    repair_amount int NOT NULL,
+    price_confirmed boolean NOT NULL DEFAULT false,
+    status text NOT NULL,
+    photo_path text NOT NULL DEFAULT '',
+    created_at timestamptz NOT NULL DEFAULT now(),
+    issued_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS orders_phone_idx ON orders (phone_digits);
+
+CREATE TABLE IF NOT EXISTS messages (
+    id uuid PRIMARY KEY,
+    order_id uuid NOT NULL REFERENCES orders (id),
+    author text NOT NULL,
+    body text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS reviews (
+    id uuid PRIMARY KEY,
+    name text NOT NULL,
+    body text NOT NULL,
+    stars int NOT NULL,
+    published boolean NOT NULL DEFAULT false,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS site_images (
+    id uuid PRIMARY KEY,
+    kind text NOT NULL,
+    label text NOT NULL DEFAULT '',
+    path text NOT NULL,
+    sort int NOT NULL DEFAULT 0,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+`)
+	return err
+}
+
+func (s *Store) CreateOrder(ctx context.Context, in CreateInput) (Order, error) {
+	name := strings.TrimSpace(in.ClientName)
+	model := strings.TrimSpace(in.Model)
+	fault := strings.TrimSpace(in.Fault)
+	if name == "" || model == "" || fault == "" {
+		return Order{}, InputError{Msg: "нужны имя, модель и неисправность"}
+	}
+	if utf8.RuneCountInString(name) > 80 || utf8.RuneCountInString(model) > 80 {
+		return Order{}, InputError{Msg: "имя или модель слишком длинные"}
+	}
+	if utf8.RuneCountInString(fault) > 2000 {
+		return Order{}, InputError{Msg: "неисправность слишком длинная"}
+	}
+	digits, err := phone.Normalize(in.Phone)
+	if err != nil {
+		return Order{}, InputError{Msg: err.Error()}
+	}
+	if in.DiagnosisAmount < 0 || in.RepairAmount < 0 {
+		return Order{}, InputError{Msg: "сумма не может быть отрицательной"}
+	}
+	number, err := s.freeNumber(ctx)
+	if err != nil {
+		return Order{}, err
+	}
+	id := uuid.NewString()
+	_, err = s.pool.Exec(ctx, `
+INSERT INTO orders (id, public_number, client_name, phone_digits, model, serial_number, kit, fault, diagnosis_amount, repair_amount, status)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+		id, number, name, digits, model, strings.TrimSpace(in.SerialNumber), strings.TrimSpace(in.Kit), fault, in.DiagnosisAmount, in.RepairAmount, status.Accepted)
+	if err != nil {
+		return Order{}, err
+	}
+	return s.OrderByID(ctx, id, true)
+}
+
+func (s *Store) freeNumber(ctx context.Context) (string, error) {
+	for i := 0; i < 8; i++ {
+		n, err := randomDigits(6)
+		if err != nil {
+			return "", err
+		}
+		var exists bool
+		if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM orders WHERE public_number = $1)`, n).Scan(&exists); err != nil {
+			return "", err
+		}
+		if !exists {
+			return n, nil
+		}
+	}
+	return "", fmt.Errorf("не удалось выдать номер заказа")
+}
+
+func randomDigits(n int) (string, error) {
+	var b strings.Builder
+	for i := 0; i < n; i++ {
+		v, err := rand.Int(rand.Reader, big.NewInt(10))
+		if err != nil {
+			return "", err
+		}
+		b.WriteByte(byte('0' + v.Int64()))
+	}
+	return b.String(), nil
+}
+
+func (s *Store) OrderByID(ctx context.Context, id string, staff bool) (Order, error) {
+	return s.one(ctx, `SELECT `+orderCols+` FROM orders WHERE id = $1`, staff, id)
+}
+
+func (s *Store) OrderByNumber(ctx context.Context, raw string, staff bool) (Order, error) {
+	number := digitsOnly(raw)
+	if number == "" {
+		return Order{}, InputError{Msg: "нужен номер заказа"}
+	}
+	return s.one(ctx, `SELECT `+orderCols+` FROM orders WHERE public_number = $1`, staff, number)
+}
+
+func (s *Store) OrdersByPhone(ctx context.Context, raw string) ([]Order, error) {
+	digits, err := phone.Normalize(raw)
+	if err != nil {
+		return nil, InputError{Msg: err.Error()}
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+orderCols+` FROM orders WHERE phone_digits = $1 ORDER BY created_at DESC`, digits)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanOrders(rows, false)
+}
+
+type ListResult struct {
+	Orders []Order `json:"orders"`
+	Counts Counts  `json:"counts"`
+}
+
+func (s *Store) List(ctx context.Context, query string) (ListResult, error) {
+	q := strings.TrimSpace(query)
+	qDigits := digitsOnly(q)
+	rows, err := s.pool.Query(ctx, `
+SELECT `+orderCols+` FROM orders
+WHERE $1 = '' OR client_name ILIKE '%' || $1 || '%' OR model ILIKE '%' || $1 || '%'
+   OR ($2 <> '' AND (public_number = $2 OR phone_digits LIKE '%' || $2 || '%'))
+ORDER BY created_at DESC
+LIMIT 100`, q, qDigits)
+	if err != nil {
+		return ListResult{}, err
+	}
+	defer rows.Close()
+	list, err := scanOrders(rows, true)
+	if err != nil {
+		return ListResult{}, err
+	}
+	var c Counts
+	err = s.pool.QueryRow(ctx, `
+SELECT count(*),
+       count(*) FILTER (WHERE status IN ('Диагностика','В ремонте')),
+       count(*) FILTER (WHERE status = 'Готов'),
+       count(*) FILTER (WHERE status = 'Выдан')
+FROM orders`).Scan(&c.Total, &c.InWork, &c.Ready, &c.Issued)
+	if err != nil {
+		return ListResult{}, err
+	}
+	return ListResult{Orders: list, Counts: c}, nil
+}
+
+const orderCols = `id::text, public_number, client_name, phone_digits, model, serial_number, kit, fault, diagnosis_amount, repair_amount, price_confirmed, status, photo_path, created_at, issued_at`
+
+func (s *Store) one(ctx context.Context, sql string, staff bool, arg any) (Order, error) {
+	row := s.pool.QueryRow(ctx, sql, arg)
+	o, err := scanOrder(row, staff)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Order{}, ErrNotFound
+	}
+	return o, err
+}
+
+type scanner interface{ Scan(dest ...any) error }
+
+func scanOrder(row scanner, staff bool) (Order, error) {
+	var o Order
+	var digits, photo string
+	var issued *time.Time
+	err := row.Scan(&o.ID, &o.Number, &o.ClientName, &digits, &o.Model, &o.SerialNumber, &o.Kit, &o.Fault, &o.DiagnosisAmount, &o.RepairAmount, &o.PriceConfirmed, &o.Status, &photo, &o.CreatedAt, &issued)
+	if err != nil {
+		return Order{}, err
+	}
+	o.Total = o.DiagnosisAmount + o.RepairAmount
+	o.IssuedAt = issued
+	label := ""
+	if issued != nil {
+		label = issued.Format("2 January")
+		months := map[string]string{
+			"January": "января", "February": "февраля", "March": "марта", "April": "апреля",
+			"May": "мая", "June": "июня", "July": "июля", "August": "августа",
+			"September": "сентября", "October": "октября", "November": "ноября", "December": "декабря",
+		}
+		for en, ru := range months {
+			label = strings.ReplaceAll(label, en, ru)
+		}
+	}
+	o.Phrase = status.ClientPhrase(o.Status, label)
+	if photo != "" {
+		o.PhotoURL = "/uploads/" + photo
+	}
+	if staff {
+		o.Phone = phone.Display(digits)
+	} else {
+		o.SerialNumber = ""
+		o.Kit = ""
+		o.Fault = ""
+	}
+	return o, nil
+}
+
+func scanOrders(rows pgx.Rows, staff bool) ([]Order, error) {
+	out := []Order{}
+	for rows.Next() {
+		o, err := scanOrder(rows, staff)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SetStatus(ctx context.Context, id, to string) (Order, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Order{}, err
+	}
+	defer tx.Rollback(ctx)
+	o, err := s.lock(ctx, tx, id)
+	if err != nil {
+		return Order{}, err
+	}
+	if o.Status == to {
+		if err := tx.Commit(ctx); err != nil {
+			return Order{}, err
+		}
+		return s.OrderByID(ctx, id, true)
+	}
+	if err := status.CanMove(o.Status, to, o.PriceConfirmed); err != nil {
+		return Order{}, InputError{Msg: err.Error()}
+	}
+	var issued any
+	if to == status.Issued {
+		issued = time.Now()
+	}
+	if _, err := tx.Exec(ctx, `UPDATE orders SET status = $1, issued_at = COALESCE($2, issued_at) WHERE id = $3`, to, issued, id); err != nil {
+		return Order{}, err
+	}
+	if to == status.Ready {
+		addr, err := s.address(ctx, tx)
+		if err != nil {
+			return Order{}, err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO messages (id, order_id, author, body) VALUES ($1,$2,'system',$3)`, uuid.NewString(), id, status.ReadyLine(addr)); err != nil {
+			return Order{}, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Order{}, err
+	}
+	return s.OrderByID(ctx, id, true)
+}
+
+func (s *Store) lock(ctx context.Context, tx pgx.Tx, id string) (Order, error) {
+	row := tx.QueryRow(ctx, `SELECT `+orderCols+` FROM orders WHERE id = $1 FOR UPDATE`, id)
+	o, err := scanOrder(row, true)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Order{}, ErrNotFound
+	}
+	return o, err
+}
+
+func (s *Store) address(ctx context.Context, tx pgx.Tx) (string, error) {
+	var addr string
+	err := tx.QueryRow(ctx, `SELECT address FROM settings WHERE id = 1`).Scan(&addr)
+	return strings.TrimSpace(addr), err
+}
+
+func (s *Store) SetPrice(ctx context.Context, id string, diagnosis, repair int) (Order, error) {
+	if diagnosis < 0 || repair < 0 {
+		return Order{}, InputError{Msg: "сумма не может быть отрицательной"}
+	}
+	tag, err := s.pool.Exec(ctx, `
+UPDATE orders SET diagnosis_amount = $1, repair_amount = $2, price_confirmed = false
+WHERE id = $3 AND status IN ('Принят','Диагностика')`, diagnosis, repair, id)
+	if err != nil {
+		return Order{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		if _, err := s.OrderByID(ctx, id, true); err != nil {
+			return Order{}, err
+		}
+		return Order{}, InputError{Msg: "сумму можно менять только до начала ремонта"}
+	}
+	return s.OrderByID(ctx, id, true)
+}
+
+func (s *Store) ConfirmPrice(ctx context.Context, id string) (Order, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Order{}, err
+	}
+	defer tx.Rollback(ctx)
+	o, err := s.lock(ctx, tx, id)
+	if err != nil {
+		return Order{}, err
+	}
+	if o.Status == status.Cancelled || o.PriceConfirmed {
+		_ = tx.Commit(ctx)
+		return s.OrderByID(ctx, id, true)
+	}
+	if o.Status != status.Diagnosis {
+		return Order{}, InputError{Msg: "цену подтверждают на диагностике"}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE orders SET price_confirmed = true WHERE id = $1`, id); err != nil {
+		return Order{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Order{}, err
+	}
+	return s.OrderByID(ctx, id, true)
+}
+
+func (s *Store) Reject(ctx context.Context, id string) (Order, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Order{}, err
+	}
+	defer tx.Rollback(ctx)
+	o, err := s.lock(ctx, tx, id)
+	if err != nil {
+		return Order{}, err
+	}
+	if o.Status == status.Cancelled {
+		_ = tx.Commit(ctx)
+		return s.OrderByID(ctx, id, true)
+	}
+	if o.Status != status.Diagnosis && o.Status != status.Accepted {
+		return Order{}, InputError{Msg: "отказаться можно до начала ремонта"}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE orders SET status = $1 WHERE id = $2`, status.Cancelled, id); err != nil {
+		return Order{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Order{}, err
+	}
+	return s.OrderByID(ctx, id, true)
+}
+
+func (s *Store) AddMessage(ctx context.Context, id, author, body string) (Message, error) {
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return Message{}, InputError{Msg: "пустое сообщение не отправляется"}
+	}
+	if utf8.RuneCountInString(body) > 1000 {
+		return Message{}, InputError{Msg: "сообщение слишком длинное"}
+	}
+	if author != "client" && author != "worker" {
+		return Message{}, InputError{Msg: "неизвестный автор"}
+	}
+	var exists bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM orders WHERE id = $1)`, id).Scan(&exists); err != nil {
+		return Message{}, err
+	}
+	if !exists {
+		return Message{}, ErrNotFound
+	}
+	m := Message{ID: uuid.NewString(), Author: author, Body: body, CreatedAt: time.Now().UTC()}
+	_, err := s.pool.Exec(ctx, `INSERT INTO messages (id, order_id, author, body, created_at) VALUES ($1,$2,$3,$4,$5)`, m.ID, id, m.Author, m.Body, m.CreatedAt)
+	return m, err
+}
+
+func (s *Store) Messages(ctx context.Context, id string) ([]Message, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id::text, author, body, created_at FROM messages WHERE order_id = $1 ORDER BY created_at`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Message{}
+	for rows.Next() {
+		var m Message
+		if err := rows.Scan(&m.ID, &m.Author, &m.Body, &m.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) Settings(ctx context.Context) (Settings, error) {
+	var st Settings
+	var logo string
+	err := s.pool.QueryRow(ctx, `SELECT name, color, address, logo_path FROM settings WHERE id = 1`).Scan(&st.Name, &st.Color, &st.Address, &logo)
+	if logo != "" {
+		st.LogoURL = "/uploads/" + logo
+	}
+	return st, err
+}
+
+func (s *Store) SaveSettings(ctx context.Context, name, color, address string) (Settings, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return Settings{}, InputError{Msg: "название не может быть пустым"}
+	}
+	if utf8.RuneCountInString(name) > 24 {
+		return Settings{}, InputError{Msg: "название длиннее 24 знаков"}
+	}
+	address = strings.TrimSpace(address)
+	if address == "" {
+		if err := s.pool.QueryRow(ctx, `SELECT address FROM settings WHERE id = 1`).Scan(&address); err != nil {
+			return Settings{}, err
+		}
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE settings SET name = $1, color = $2, address = $3 WHERE id = 1`, name, color, address)
+	if err != nil {
+		return Settings{}, err
+	}
+	return s.Settings(ctx)
+}
+
+func (s *Store) SetLogo(ctx context.Context, path string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE settings SET logo_path = $1 WHERE id = 1`, path)
+	return err
+}
+
+func (s *Store) SetPhoto(ctx context.Context, id, path string) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE orders SET photo_path = $1 WHERE id = $2`, path, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) AddImage(ctx context.Context, kind, label, path string) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO site_images (id, kind, label, path) VALUES ($1,$2,$3,$4)`, uuid.NewString(), kind, strings.TrimSpace(label), path)
+	return err
+}
+
+func (s *Store) DeleteImage(ctx context.Context, id string) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM site_images WHERE id = $1`, id)
+	return err
+}
+
+type SiteImage struct {
+	ID    string `json:"id"`
+	Kind  string `json:"kind"`
+	Label string `json:"label"`
+	URL   string `json:"url"`
+}
+
+func (s *Store) Images(ctx context.Context) ([]SiteImage, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id::text, kind, label, path FROM site_images ORDER BY sort, created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []SiteImage{}
+	for rows.Next() {
+		var im SiteImage
+		var path string
+		if err := rows.Scan(&im.ID, &im.Kind, &im.Label, &path); err != nil {
+			return nil, err
+		}
+		im.URL = "/uploads/" + path
+		out = append(out, im)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) AddReview(ctx context.Context, name, body string, stars int) (Review, error) {
+	name = strings.TrimSpace(name)
+	body = strings.TrimSpace(body)
+	if name == "" || body == "" || stars < 1 || stars > 5 {
+		return Review{}, InputError{Msg: "нужны имя, текст и от 1 до 5 звёзд"}
+	}
+	r := Review{ID: uuid.NewString(), Name: name, Body: body, Stars: stars, Published: false, CreatedAt: time.Now().UTC()}
+	_, err := s.pool.Exec(ctx, `INSERT INTO reviews (id, name, body, stars, published, created_at) VALUES ($1,$2,$3,$4,false,$5)`, r.ID, r.Name, r.Body, r.Stars, r.CreatedAt)
+	return r, err
+}
+
+func (s *Store) PublishReview(ctx context.Context, id string, published bool) error {
+	if published {
+		var name, body string
+		var stars int
+		err := s.pool.QueryRow(ctx, `SELECT name, body, stars FROM reviews WHERE id = $1`, id).Scan(&name, &body, &stars)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(name) == "" || strings.TrimSpace(body) == "" || stars < 1 || stars > 5 {
+			return InputError{Msg: "пустой отзыв на сайт не попадает"}
+		}
+	}
+	tag, err := s.pool.Exec(ctx, `UPDATE reviews SET published = $1 WHERE id = $2`, published, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) Reviews(ctx context.Context, onlyPublished bool) ([]Review, error) {
+	sql := `SELECT id::text, name, body, stars, published, created_at FROM reviews`
+	if onlyPublished {
+		sql += ` WHERE published`
+	}
+	sql += ` ORDER BY created_at DESC`
+	rows, err := s.pool.Query(ctx, sql)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Review{}
+	for rows.Next() {
+		var r Review
+		if err := rows.Scan(&r.ID, &r.Name, &r.Body, &r.Stars, &r.Published, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func digitsOnly(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}

@@ -1,0 +1,172 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"path/filepath"
+	"strings"
+
+	"github.com/nyange33/darts/internal/color"
+	"github.com/nyange33/darts/internal/files"
+	"github.com/nyange33/darts/internal/run"
+	"github.com/nyange33/darts/internal/store"
+)
+
+type App struct {
+	ctx     context.Context
+	backend *run.App
+}
+
+func NewApp(backend *run.App) *App {
+	return &App{backend: backend}
+}
+
+func (a *App) startup(ctx context.Context) { a.ctx = ctx }
+
+func (a *App) AssetBase() string {
+	return "http://" + a.backend.Addr
+}
+
+func (a *App) ListOrders(query string) (store.ListResult, error) {
+	return a.backend.Store.List(context.Background(), query)
+}
+
+func (a *App) CreateOrder(in store.CreateInput, filename, contentBase64 string) (store.Order, error) {
+	var saved string
+	if strings.TrimSpace(contentBase64) != "" {
+		raw, err := decodeBase64(contentBase64)
+		if err != nil {
+			return store.Order{}, err
+		}
+		saved, err = files.Save(filepath.Join(a.backend.DataDir, "uploads"), filename, raw)
+		if err != nil {
+			return store.Order{}, err
+		}
+	}
+	o, err := a.backend.Store.CreateOrder(context.Background(), in)
+	if err != nil {
+		return store.Order{}, err
+	}
+	if saved != "" {
+		if err := a.backend.Store.SetPhoto(context.Background(), o.ID, saved); err != nil {
+			return store.Order{}, err
+		}
+		return a.backend.Store.OrderByID(context.Background(), o.ID, true)
+	}
+	return o, nil
+}
+
+func (a *App) GetOrder(id string) (store.Order, error) {
+	return a.backend.Store.OrderByID(context.Background(), id, true)
+}
+
+func (a *App) SetStatus(id, status string) (store.Order, error) {
+	return a.backend.Store.SetStatus(context.Background(), id, status)
+}
+
+func (a *App) SetPrice(id string, diagnosis, repair int) (store.Order, error) {
+	return a.backend.Store.SetPrice(context.Background(), id, diagnosis, repair)
+}
+
+func (a *App) ConfirmInPerson(id string) (store.Order, error) {
+	return a.backend.Store.ConfirmPrice(context.Background(), id)
+}
+
+func (a *App) Messages(id string) ([]store.Message, error) {
+	return a.backend.Store.Messages(context.Background(), id)
+}
+
+func (a *App) PostMessage(id, body string) (store.Message, error) {
+	return a.backend.Store.AddMessage(context.Background(), id, "worker", body)
+}
+
+func (a *App) Settings() (store.Settings, error) {
+	return a.backend.Store.Settings(context.Background())
+}
+
+func (a *App) SaveSettings(name, rawColor, address string) (store.Settings, error) {
+	parsed, err := color.Parse(rawColor)
+	if err != nil {
+		return store.Settings{}, err
+	}
+	return a.backend.Store.SaveSettings(context.Background(), name, parsed, address)
+}
+
+func (a *App) Reviews() ([]store.Review, error) {
+	return a.backend.Store.Reviews(context.Background(), false)
+}
+
+func (a *App) AddReview(name, body string, stars int) (store.Review, error) {
+	return a.backend.Store.AddReview(context.Background(), name, body, stars)
+}
+
+func (a *App) PublishReview(id string, published bool) error {
+	return a.backend.Store.PublishReview(context.Background(), id, published)
+}
+
+func (a *App) Images() ([]store.SiteImage, error) {
+	return a.backend.Store.Images(context.Background())
+}
+
+func (a *App) UploadOrderPhoto(id, filename, contentBase64 string) (store.Order, error) {
+	name, err := a.save(filename, contentBase64)
+	if err != nil {
+		return store.Order{}, err
+	}
+	if err := a.backend.Store.SetPhoto(context.Background(), id, name); err != nil {
+		return store.Order{}, err
+	}
+	return a.backend.Store.OrderByID(context.Background(), id, true)
+}
+
+func (a *App) UploadLogo(filename, contentBase64 string) (store.Settings, error) {
+	name, err := a.save(filename, contentBase64)
+	if err != nil {
+		return store.Settings{}, err
+	}
+	if err := a.backend.Store.SetLogo(context.Background(), name); err != nil {
+		return store.Settings{}, err
+	}
+	return a.backend.Store.Settings(context.Background())
+}
+
+func (a *App) ResetLogo() (store.Settings, error) {
+	if err := a.backend.Store.SetLogo(context.Background(), ""); err != nil {
+		return store.Settings{}, err
+	}
+	return a.backend.Store.Settings(context.Background())
+}
+
+func (a *App) UploadSiteImage(kind, label, filename, contentBase64 string) ([]store.SiteImage, error) {
+	if kind != "cover" && kind != "gallery" {
+		kind = "gallery"
+	}
+	name, err := a.save(filename, contentBase64)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.backend.Store.AddImage(context.Background(), kind, label, name); err != nil {
+		return nil, err
+	}
+	return a.backend.Store.Images(context.Background())
+}
+
+func (a *App) DeleteImage(id string) error {
+	return a.backend.Store.DeleteImage(context.Background(), id)
+}
+
+func (a *App) save(filename, contentBase64 string) (string, error) {
+	raw, err := decodeBase64(contentBase64)
+	if err != nil {
+		return "", err
+	}
+	return files.Save(filepath.Join(a.backend.DataDir, "uploads"), filename, raw)
+}
+
+func decodeBase64(s string) ([]byte, error) {
+	s = strings.TrimSpace(s)
+	if i := strings.Index(s, ","); i >= 0 && strings.Contains(s[:i], "base64") {
+		s = s[i+1:]
+	}
+	return base64.StdEncoding.DecodeString(s)
+}

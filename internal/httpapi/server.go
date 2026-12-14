@@ -1,0 +1,479 @@
+package httpapi
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"path/filepath"
+	"strings"
+
+	"github.com/nyange33/darts/internal/color"
+	"github.com/nyange33/darts/internal/files"
+	"github.com/nyange33/darts/internal/store"
+)
+
+type Server struct {
+	Store   *Store
+	ShopKey string
+	DataDir string
+}
+
+type Store = store.Store
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("GET /api/public/settings", s.publicSettings)
+	mux.HandleFunc("GET /api/public/reviews", s.publicReviews)
+	mux.HandleFunc("GET /api/public/images", s.publicImages)
+	mux.HandleFunc("POST /api/client/by-phone", s.byPhone)
+	mux.HandleFunc("POST /api/client/by-number", s.byNumber)
+	mux.HandleFunc("POST /api/client/orders/{id}/confirm", s.confirm)
+	mux.HandleFunc("POST /api/client/orders/{id}/reject", s.reject)
+	mux.HandleFunc("GET /api/client/orders/{id}/messages", s.clientMessages)
+	mux.HandleFunc("POST /api/client/orders/{id}/messages", s.clientPostMessage)
+
+	mux.HandleFunc("GET /api/shop/orders", s.shop(s.list))
+	mux.HandleFunc("POST /api/shop/orders", s.shop(s.create))
+	mux.HandleFunc("GET /api/shop/orders/{id}", s.shop(s.get))
+	mux.HandleFunc("POST /api/shop/orders/{id}/status", s.shop(s.setStatus))
+	mux.HandleFunc("POST /api/shop/orders/{id}/price", s.shop(s.setPrice))
+	mux.HandleFunc("POST /api/shop/orders/{id}/confirm", s.shop(s.confirm))
+	mux.HandleFunc("GET /api/shop/orders/{id}/messages", s.shop(s.staffMessages))
+	mux.HandleFunc("POST /api/shop/orders/{id}/messages", s.shop(s.staffPostMessage))
+	mux.HandleFunc("POST /api/shop/orders/{id}/photo", s.shop(s.uploadPhoto))
+	mux.HandleFunc("GET /api/shop/settings", s.shop(s.getSettings))
+	mux.HandleFunc("PUT /api/shop/settings", s.shop(s.putSettings))
+	mux.HandleFunc("POST /api/shop/logo", s.shop(s.uploadLogo))
+	mux.HandleFunc("POST /api/shop/logo/reset", s.shop(s.resetLogo))
+	mux.HandleFunc("GET /api/shop/reviews", s.shop(s.shopReviews))
+	mux.HandleFunc("POST /api/shop/reviews", s.shop(s.createReview))
+	mux.HandleFunc("POST /api/shop/reviews/{id}/publish", s.shop(s.publishReview))
+	mux.HandleFunc("GET /api/shop/images", s.shop(s.shopImages))
+	mux.HandleFunc("POST /api/shop/images", s.shop(s.uploadSiteImage))
+	mux.HandleFunc("DELETE /api/shop/images/{id}", s.shop(s.deleteImage))
+
+	uploads := http.StripPrefix("/uploads/", http.FileServer(http.Dir(filepath.Join(s.DataDir, "uploads"))))
+	mux.Handle("GET /uploads/", uploads)
+	return guardWrites(mux)
+}
+
+func (s *Server) shop(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		got := r.Header.Get("X-Shop-Key")
+		if subtle.ConstantTimeCompare([]byte(got), []byte(s.ShopKey)) != 1 {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "нужен ключ мастерской"})
+			return
+		}
+		next(w, r)
+	}
+}
+
+func guardWrites(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
+			next.ServeHTTP(w, r)
+			return
+		}
+		site := r.Header.Get("Sec-Fetch-Site")
+		if site != "" && site != "same-origin" && site != "none" {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "запрос с другого сайта отклонён"})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) publicSettings(w http.ResponseWriter, r *http.Request) {
+	st, err := s.Store.Settings(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) publicReviews(w http.ResponseWriter, r *http.Request) {
+	list, err := s.Store.Reviews(r.Context(), true)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) publicImages(w http.ResponseWriter, r *http.Request) {
+	list, err := s.Store.Images(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) byPhone(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Phone string `json:"phone"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	list, err := s.Store.OrdersByPhone(r.Context(), body.Phone)
+	if err != nil {
+		if errors.As(err, &store.InputError{}) {
+			writeJSON(w, http.StatusOK, map[string]any{"orders": []store.Order{}, "error": "Заказов с этим телефоном нет"})
+			return
+		}
+		writeErr(w, err)
+		return
+	}
+	if len(list) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"orders": []store.Order{}, "error": "Заказов с этим телефоном нет"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"orders": list})
+}
+
+func (s *Server) byNumber(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Number string `json:"number"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	o, err := s.Store.OrderByNumber(r.Context(), body.Number, false)
+	if errors.Is(err, store.ErrNotFound) || errors.As(err, &store.InputError{}) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Заказ не найден"})
+		return
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, o)
+}
+
+func (s *Server) confirm(w http.ResponseWriter, r *http.Request) {
+	o, err := s.Store.ConfirmPrice(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if !staffRequest(r) {
+		o.Phone = ""
+		o.SerialNumber = ""
+		o.Kit = ""
+		o.Fault = ""
+	}
+	writeJSON(w, http.StatusOK, o)
+}
+
+func (s *Server) reject(w http.ResponseWriter, r *http.Request) {
+	o, err := s.Store.Reject(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	o.Phone = ""
+	o.SerialNumber = ""
+	o.Kit = ""
+	o.Fault = ""
+	writeJSON(w, http.StatusOK, o)
+}
+
+func (s *Server) clientMessages(w http.ResponseWriter, r *http.Request) {
+	s.messages(w, r, false)
+}
+
+func (s *Server) staffMessages(w http.ResponseWriter, r *http.Request) {
+	s.messages(w, r, true)
+}
+
+func (s *Server) messages(w http.ResponseWriter, r *http.Request, staff bool) {
+	if _, err := s.Store.OrderByID(r.Context(), r.PathValue("id"), staff); err != nil {
+		writeErr(w, err)
+		return
+	}
+	list, err := s.Store.Messages(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) clientPostMessage(w http.ResponseWriter, r *http.Request) {
+	s.postMessage(w, r, "client")
+}
+
+func (s *Server) staffPostMessage(w http.ResponseWriter, r *http.Request) {
+	s.postMessage(w, r, "worker")
+}
+
+func (s *Server) postMessage(w http.ResponseWriter, r *http.Request, author string) {
+	var body struct {
+		Body string `json:"body"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	m, err := s.Store.AddMessage(r.Context(), r.PathValue("id"), author, body.Body)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, m)
+}
+
+func (s *Server) list(w http.ResponseWriter, r *http.Request) {
+	res, err := s.Store.List(r.Context(), r.URL.Query().Get("q"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) create(w http.ResponseWriter, r *http.Request) {
+	var body store.CreateInput
+	if !readJSON(w, r, &body) {
+		return
+	}
+	o, err := s.Store.CreateOrder(r.Context(), body)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, o)
+}
+
+func (s *Server) get(w http.ResponseWriter, r *http.Request) {
+	o, err := s.Store.OrderByID(r.Context(), r.PathValue("id"), true)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, o)
+}
+
+func (s *Server) setStatus(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Status string `json:"status"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	o, err := s.Store.SetStatus(r.Context(), r.PathValue("id"), body.Status)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, o)
+}
+
+func (s *Server) setPrice(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		DiagnosisAmount int `json:"diagnosisAmount"`
+		RepairAmount    int `json:"repairAmount"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	o, err := s.Store.SetPrice(r.Context(), r.PathValue("id"), body.DiagnosisAmount, body.RepairAmount)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, o)
+}
+
+func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
+	s.publicSettings(w, r)
+}
+
+func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name    string `json:"name"`
+		Color   string `json:"color"`
+		Address string `json:"address"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	parsed, err := color.Parse(body.Color)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	st, err := s.Store.SaveSettings(r.Context(), body.Name, parsed, body.Address)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) uploadLogo(w http.ResponseWriter, r *http.Request) {
+	name, err := s.saveUpload(r)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := s.Store.SetLogo(r.Context(), name); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.publicSettings(w, r)
+}
+
+func (s *Server) resetLogo(w http.ResponseWriter, r *http.Request) {
+	if err := s.Store.SetLogo(r.Context(), ""); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.publicSettings(w, r)
+}
+
+func (s *Server) uploadPhoto(w http.ResponseWriter, r *http.Request) {
+	name, err := s.saveUpload(r)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := s.Store.SetPhoto(r.Context(), r.PathValue("id"), name); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.get(w, r)
+}
+
+func (s *Server) uploadSiteImage(w http.ResponseWriter, r *http.Request) {
+	kind := r.URL.Query().Get("kind")
+	if kind != "cover" && kind != "gallery" {
+		kind = "gallery"
+	}
+	name, err := s.saveUpload(r)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := s.Store.AddImage(r.Context(), kind, r.URL.Query().Get("label"), name); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.shopImages(w, r)
+}
+
+func (s *Server) deleteImage(w http.ResponseWriter, r *http.Request) {
+	if err := s.Store.DeleteImage(r.Context(), r.PathValue("id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) shopImages(w http.ResponseWriter, r *http.Request) {
+	s.publicImages(w, r)
+}
+
+func (s *Server) shopReviews(w http.ResponseWriter, r *http.Request) {
+	list, err := s.Store.Reviews(r.Context(), false)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) createReview(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name  string `json:"name"`
+		Body  string `json:"body"`
+		Stars int    `json:"stars"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	rev, err := s.Store.AddReview(r.Context(), body.Name, body.Body, body.Stars)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rev)
+}
+
+func (s *Server) publishReview(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Published bool `json:"published"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	if err := s.Store.PublishReview(r.Context(), r.PathValue("id"), body.Published); err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) saveUpload(r *http.Request) (string, error) {
+	r.Body = http.MaxBytesReader(nil, r.Body, 2<<20+512)
+	if err := r.ParseMultipartForm(2 << 20); err != nil {
+		return "", errors.New("нужна картинка png, jpg или webp до 2 МБ")
+	}
+	file, hdr, err := r.FormFile("file")
+	if err != nil {
+		return "", errors.New("файл не приложен")
+	}
+	defer file.Close()
+	ext := strings.ToLower(filepath.Ext(hdr.Filename))
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".webp":
+	default:
+		return "", errors.New("нужна картинка png, jpg или webp до 2 МБ")
+	}
+	if ext == ".jpeg" {
+		ext = ".jpg"
+	}
+	buf, err := io.ReadAll(file)
+	if err != nil {
+		return "", errors.New("нужна картинка png, jpg или webp до 2 МБ")
+	}
+	return files.Save(filepath.Join(s.DataDir, "uploads"), "upload"+ext, buf)
+}
+
+func staffRequest(r *http.Request) bool {
+	return strings.HasPrefix(r.URL.Path, "/api/shop/")
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	defer r.Body.Close()
+	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	if err := dec.Decode(dst); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "некорректный запрос"})
+		return false
+	}
+	return true
+}
+
+func writeErr(w http.ResponseWriter, err error) {
+	var input store.InputError
+	switch {
+	case errors.As(err, &input):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": input.Error()})
+	case errors.Is(err, store.ErrNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "не найдено"})
+	default:
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "ошибка сервера"})
+	}
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
