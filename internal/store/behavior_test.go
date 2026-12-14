@@ -127,7 +127,7 @@ func TestListFindsPhoneWithCountryCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, q := range []string{pretty, withEight, "7" + digits, "+7 " + digits[:3]} {
-		res, err := s.List(ctx, q, "", 20, 0)
+		res, err := s.List(ctx, q, "", "", 20, 0)
 		if err != nil {
 			t.Fatal(q, err)
 		}
@@ -152,21 +152,21 @@ func TestListPages(t *testing.T) {
 		}
 		ids = append(ids, o.ID)
 	}
-	first, err := s.List(ctx, marker, "", 1, 0)
+	first, err := s.List(ctx, marker, "", "", 1, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if first.Matched != 3 || len(first.Orders) != 1 {
 		t.Fatalf("matched %d len %d", first.Matched, len(first.Orders))
 	}
-	second, err := s.List(ctx, marker, "", 1, 1)
+	second, err := s.List(ctx, marker, "", "", 1, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(second.Orders) != 1 || second.Orders[0].ID == first.Orders[0].ID {
 		t.Fatalf("page2 %+v", second.Orders)
 	}
-	third, err := s.List(ctx, marker, "", 1, 2)
+	third, err := s.List(ctx, marker, "", "", 1, 2)
 	if err != nil {
 		t.Fatal(err)
 	}

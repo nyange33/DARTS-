@@ -1,23 +1,47 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/nyange33/darts/internal/auth"
 	"github.com/nyange33/darts/internal/store"
 )
 
+type accountCtxKey struct{}
+
+func accountFrom(r *http.Request) store.Account {
+	account, _ := r.Context().Value(accountCtxKey{}).(store.Account)
+	return account
+}
+
 const adminCookie = "darts_admin"
+
+func (s *Server) staff(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		account, ok := s.adminAccount(r)
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "войдите"})
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), accountCtxKey{}, account)))
+	}
+}
 
 func (s *Server) admin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		account, ok := s.adminAccount(r)
-		if !ok || account.Role != auth.RoleAdmin {
+		if !ok {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "войдите как администратор"})
 			return
 		}
-		next(w, r)
+		if account.Role != auth.RoleAdmin {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "недостаточно прав"})
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), accountCtxKey{}, account)))
 	}
 }
 
@@ -28,10 +52,21 @@ func (s *Server) adminStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	account, ok := s.adminAccount(r)
-	writeJSON(w, http.StatusOK, map[string]bool{
+	body := map[string]any{
 		"needsSetup": !exists,
-		"loggedIn":   ok && account.Role == auth.RoleAdmin,
-	})
+		"loggedIn":   ok,
+		"role":       "",
+		"login":      "",
+		"name":       "",
+		"id":         "",
+	}
+	if ok {
+		body["role"] = account.Role
+		body["login"] = account.Login
+		body["name"] = account.Name
+		body["id"] = account.ID
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 func (s *Server) adminSetup(w http.ResponseWriter, r *http.Request) {
@@ -65,12 +100,30 @@ func (s *Server) adminLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
+		Login    string `json:"login"`
 		Password string `json:"password"`
 	}
 	if !readJSON(w, r, &body) {
 		return
 	}
-	s.startAdminSession(w, r, body.Password)
+	if strings.TrimSpace(body.Login) == "" {
+		s.startAdminSession(w, r, body.Password)
+		return
+	}
+	account, err := s.Store.CheckLogin(r.Context(), body.Login, body.Password)
+	if errors.Is(err, store.ErrBlocked) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "аккаунт заблокирован"})
+		return
+	}
+	if errors.Is(err, store.ErrBadPassword) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "неверный логин или пароль"})
+		return
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.issueSession(w, r, account)
 }
 
 func (s *Server) adminLogout(w http.ResponseWriter, r *http.Request) {
@@ -91,13 +144,22 @@ func (s *Server) startAdminSession(w http.ResponseWriter, r *http.Request, passw
 		writeErr(w, err)
 		return
 	}
-	token, err := s.Store.CreateSession(r.Context(), id, auth.SessionTTL)
+	s.issueSession(w, r, store.Account{ID: id, Role: auth.RoleAdmin, Login: "admin", Name: "Администратор"})
+}
+
+func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, account store.Account) {
+	token, err := s.Store.CreateSession(r.Context(), account.ID, auth.SessionTTL)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	s.setAdminCookie(w, r, token)
-	writeJSON(w, http.StatusOK, map[string]string{"role": auth.RoleAdmin})
+	writeJSON(w, http.StatusOK, map[string]string{
+		"role":  account.Role,
+		"login": account.Login,
+		"name":  account.Name,
+		"id":    account.ID,
+	})
 }
 
 func (s *Server) adminAccount(r *http.Request) (store.Account, bool) {

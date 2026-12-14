@@ -1,42 +1,62 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
-	"github.com/nyange33/darts/internal/auth"
-	"github.com/nyange33/darts/internal/color"
 	"github.com/nyange33/darts/internal/files"
 	"github.com/nyange33/darts/internal/httpapi"
 	"github.com/nyange33/darts/internal/run"
 	"github.com/nyange33/darts/internal/store"
 )
 
+const staffCookie = "darts_admin"
+
 type App struct {
-	ctx        context.Context
-	backend    *run.App
-	mu         sync.Mutex
-	adminToken string
+	ctx     context.Context
+	backend *run.App
+	base    string
+	http    *http.Client
+	mu      sync.Mutex
+	token   string
 }
 
 type AdminStatus struct {
-	NeedsSetup bool `json:"needsSetup"`
-	LoggedIn   bool `json:"loggedIn"`
+	NeedsSetup bool   `json:"needsSetup"`
+	LoggedIn   bool   `json:"loggedIn"`
+	Role       string `json:"role"`
+	Login      string `json:"login"`
+	Name       string `json:"name"`
+	ID         string `json:"id"`
 }
 
 func NewApp(backend *run.App) *App {
-	return &App{backend: backend}
+	base := "http://127.0.0.1:8741"
+	if backend != nil && strings.TrimSpace(backend.ServerURL) != "" {
+		base = strings.TrimRight(backend.ServerURL, "/")
+	}
+	return &App{
+		backend: backend,
+		base:    base,
+		http:    &http.Client{Timeout: 30 * time.Second},
+	}
 }
 
 func (a *App) startup(ctx context.Context) { a.ctx = ctx }
 
-func (a *App) AssetBase() string {
-	return "http://" + a.backend.Addr
-}
+func (a *App) AssetBase() string { return a.base }
 
 func (a *App) ServerURL() string {
 	if a.backend == nil || strings.TrimSpace(a.backend.ServerURL) == "" {
@@ -45,248 +65,372 @@ func (a *App) ServerURL() string {
 	return a.backend.ServerURL
 }
 
+func (a *App) use(base string) {
+	a.base = strings.TrimRight(strings.TrimSpace(base), "/")
+}
+
 func (a *App) AdminStatus() (AdminStatus, error) {
-	exists, err := a.backend.Store.AdminExists(context.Background())
-	if err != nil {
-		return AdminStatus{}, err
-	}
-	return AdminStatus{NeedsSetup: !exists, LoggedIn: a.adminOK()}, nil
+	var status AdminStatus
+	err := a.call(http.MethodGet, "/api/admin/status", nil, &status)
+	return status, err
 }
 
 func (a *App) AdminSetup(password string) error {
 	if !httpapi.AllowKeyed("admin", "desktop") {
 		return errors.New("слишком много попыток, подождите")
 	}
-	created, err := a.backend.Store.EnsureAdmin(context.Background(), password)
-	if err != nil {
-		return err
-	}
-	if !created {
-		return errors.New("пароль администратора уже задан")
-	}
-	return a.rememberAdmin(password)
+	return a.call(http.MethodPost, "/api/admin/setup", map[string]string{"password": password}, nil)
 }
 
 func (a *App) AdminLogin(password string) error {
+	_, err := a.Login("", password)
+	return err
+}
+
+func (a *App) Login(login, password string) (AdminStatus, error) {
 	if !httpapi.AllowKeyed("admin", "desktop") {
-		return errors.New("слишком много попыток, подождите")
+		return AdminStatus{}, errors.New("слишком много попыток, подождите")
 	}
-	return a.rememberAdmin(password)
+	if err := a.call(http.MethodPost, "/api/admin/login", map[string]string{"login": login, "password": password}, nil); err != nil {
+		return AdminStatus{}, err
+	}
+	return a.AdminStatus()
 }
 
 func (a *App) AdminLogout() error {
+	err := a.call(http.MethodPost, "/api/admin/logout", nil, nil)
 	a.mu.Lock()
-	token := a.adminToken
-	a.adminToken = ""
+	a.token = ""
 	a.mu.Unlock()
-	return a.backend.Store.DeleteSession(context.Background(), token)
+	return err
 }
 
-func (a *App) rememberAdmin(password string) error {
-	id, err := a.backend.Store.CheckAdminPassword(context.Background(), password)
-	if errors.Is(err, store.ErrBadPassword) {
-		return errors.New("неверный пароль")
+func (a *App) ListOrders(query, status, assignee string, limit, offset int) (store.ListResult, error) {
+	q := url.Values{}
+	q.Set("q", query)
+	q.Set("status", status)
+	q.Set("assignee", assignee)
+	q.Set("limit", strconv.Itoa(limit))
+	q.Set("offset", strconv.Itoa(offset))
+	var res store.ListResult
+	err := a.call(http.MethodGet, "/api/shop/orders?"+q.Encode(), nil, &res)
+	if res.Orders == nil {
+		res.Orders = []store.Order{}
 	}
-	if err != nil {
-		return err
-	}
-	token, err := a.backend.Store.CreateSession(context.Background(), id, auth.SessionTTL)
-	if err != nil {
-		return err
-	}
-	a.mu.Lock()
-	a.adminToken = token
-	a.mu.Unlock()
-	return nil
-}
-
-func (a *App) adminOK() bool {
-	a.mu.Lock()
-	token := a.adminToken
-	a.mu.Unlock()
-	if token == "" {
-		return false
-	}
-	account, err := a.backend.Store.AccountByToken(context.Background(), token)
-	if err != nil || account.Role != auth.RoleAdmin {
-		a.mu.Lock()
-		if a.adminToken == token {
-			a.adminToken = ""
-		}
-		a.mu.Unlock()
-		return false
-	}
-	return true
-}
-
-func (a *App) requireAdmin() error {
-	if !a.adminOK() {
-		return errors.New("войдите как администратор")
-	}
-	return nil
-}
-
-func (a *App) ListOrders(query, status string, limit, offset int) (store.ListResult, error) {
-	return a.backend.Store.List(context.Background(), query, status, limit, offset)
+	return res, err
 }
 
 func (a *App) CreateOrder(in store.CreateInput, filename, contentBase64 string) (store.Order, error) {
-	var saved string
+	var raw []byte
 	if strings.TrimSpace(contentBase64) != "" {
-		raw, err := decodeBase64(contentBase64)
+		var err error
+		raw, err = decodeBase64(contentBase64)
 		if err != nil {
 			return store.Order{}, err
 		}
-		saved, err = files.Save(filepath.Join(a.backend.DataDir, "uploads"), filename, raw)
-		if err != nil {
+		if err := checkImage(filename, raw); err != nil {
 			return store.Order{}, err
 		}
 	}
-	o, err := a.backend.Store.CreateOrder(context.Background(), in)
-	if err != nil {
+	var order store.Order
+	if err := a.call(http.MethodPost, "/api/shop/orders", in, &order); err != nil {
 		return store.Order{}, err
 	}
-	if saved != "" {
-		if err := a.backend.Store.SetPhoto(context.Background(), o.ID, saved); err != nil {
-			return store.Order{}, err
-		}
-		return a.backend.Store.OrderByID(context.Background(), o.ID, true)
+	if raw == nil {
+		return order, nil
 	}
-	return o, nil
+	return a.uploadOrderPhoto(order.ID, filename, raw)
 }
 
 func (a *App) GetOrder(id string) (store.Order, error) {
-	return a.backend.Store.OrderByID(context.Background(), id, true)
+	var order store.Order
+	err := a.call(http.MethodGet, "/api/shop/orders/"+url.PathEscape(id), nil, &order)
+	return order, err
 }
 
 func (a *App) SetStatus(id, status string) (store.Order, error) {
-	return a.backend.Store.SetStatus(context.Background(), id, status)
+	var order store.Order
+	err := a.call(http.MethodPost, "/api/shop/orders/"+url.PathEscape(id)+"/status", map[string]string{"status": status}, &order)
+	return order, err
 }
 
 func (a *App) SetPrice(id string, diagnosis, repair int) (store.Order, error) {
-	return a.backend.Store.SetPrice(context.Background(), id, diagnosis, repair)
+	var order store.Order
+	err := a.call(http.MethodPost, "/api/shop/orders/"+url.PathEscape(id)+"/price", map[string]int{
+		"diagnosisAmount": diagnosis,
+		"repairAmount":    repair,
+	}, &order)
+	return order, err
 }
 
 func (a *App) ConfirmInPerson(id string) (store.Order, error) {
-	return a.backend.Store.ConfirmPrice(context.Background(), id)
+	var order store.Order
+	err := a.call(http.MethodPost, "/api/shop/orders/"+url.PathEscape(id)+"/confirm", map[string]any{}, &order)
+	return order, err
+}
+
+func (a *App) AssignOrder(id, userID string) (store.Order, error) {
+	var order store.Order
+	err := a.call(http.MethodPost, "/api/shop/orders/"+url.PathEscape(id)+"/assign", map[string]string{"userId": userID}, &order)
+	return order, err
 }
 
 func (a *App) Messages(id string) ([]store.Message, error) {
-	return a.backend.Store.Messages(context.Background(), id)
+	var list []store.Message
+	err := a.call(http.MethodGet, "/api/shop/orders/"+url.PathEscape(id)+"/messages", nil, &list)
+	if list == nil {
+		list = []store.Message{}
+	}
+	return list, err
 }
 
 func (a *App) PostMessage(id, body string) (store.Message, error) {
-	return a.backend.Store.AddMessage(context.Background(), id, "worker", body)
+	var msg store.Message
+	err := a.call(http.MethodPost, "/api/shop/orders/"+url.PathEscape(id)+"/messages", map[string]string{"body": body}, &msg)
+	return msg, err
 }
 
 func (a *App) Settings() (store.Settings, error) {
-	return a.backend.Store.Settings(context.Background())
+	var st store.Settings
+	err := a.call(http.MethodGet, "/api/public/settings", nil, &st)
+	return st, err
 }
 
 func (a *App) SaveSettings(name, rawColor, address string) (store.Settings, error) {
-	if err := a.requireAdmin(); err != nil {
-		return store.Settings{}, err
-	}
-	parsed, err := color.Parse(rawColor)
-	if err != nil {
-		return store.Settings{}, err
-	}
-	return a.backend.Store.SaveSettings(context.Background(), name, parsed, address)
+	var st store.Settings
+	err := a.call(http.MethodPut, "/api/shop/settings", map[string]string{
+		"name": name, "color": rawColor, "address": address,
+	}, &st)
+	return st, err
 }
 
 func (a *App) Reviews() ([]store.Review, error) {
-	if err := a.requireAdmin(); err != nil {
-		return nil, err
+	var list []store.Review
+	err := a.call(http.MethodGet, "/api/shop/reviews", nil, &list)
+	if list == nil {
+		list = []store.Review{}
 	}
-	return a.backend.Store.Reviews(context.Background(), false)
+	return list, err
 }
 
 func (a *App) AddReview(name, body string, stars int) (store.Review, error) {
-	if err := a.requireAdmin(); err != nil {
-		return store.Review{}, err
-	}
-	return a.backend.Store.AddReview(context.Background(), name, body, stars)
+	var rev store.Review
+	err := a.call(http.MethodPost, "/api/shop/reviews", map[string]any{
+		"name": name, "body": body, "stars": stars,
+	}, &rev)
+	return rev, err
 }
 
 func (a *App) PublishReview(id string, published bool) error {
-	if err := a.requireAdmin(); err != nil {
-		return err
-	}
-	return a.backend.Store.PublishReview(context.Background(), id, published)
+	return a.call(http.MethodPost, "/api/shop/reviews/"+url.PathEscape(id)+"/publish", map[string]bool{"published": published}, nil)
 }
 
 func (a *App) Images() ([]store.SiteImage, error) {
-	if err := a.requireAdmin(); err != nil {
-		return nil, err
+	var list []store.SiteImage
+	err := a.call(http.MethodGet, "/api/shop/images", nil, &list)
+	if list == nil {
+		list = []store.SiteImage{}
 	}
-	return a.backend.Store.Images(context.Background())
+	return list, err
+}
+
+func (a *App) Workers() ([]store.User, error) {
+	var list []store.User
+	err := a.call(http.MethodGet, "/api/admin/workers", nil, &list)
+	if list == nil {
+		list = []store.User{}
+	}
+	return list, err
+}
+
+func (a *App) CreateWorker(login, name, password string) (store.User, error) {
+	var user store.User
+	err := a.call(http.MethodPost, "/api/admin/workers", map[string]string{
+		"login": login, "name": name, "password": password,
+	}, &user)
+	return user, err
+}
+
+func (a *App) UpdateWorker(id, login, name string, blocked bool) (store.User, error) {
+	var user store.User
+	err := a.call(http.MethodPost, "/api/admin/workers/"+url.PathEscape(id), map[string]any{
+		"login": login, "name": name, "blocked": blocked,
+	}, &user)
+	return user, err
+}
+
+func (a *App) ResetWorkerPassword(id, password string) error {
+	return a.call(http.MethodPost, "/api/admin/workers/"+url.PathEscape(id)+"/password", map[string]string{"password": password}, nil)
+}
+
+func (a *App) DeleteWorker(id string) error {
+	return a.call(http.MethodDelete, "/api/admin/workers/"+url.PathEscape(id), nil, nil)
 }
 
 func (a *App) UploadOrderPhoto(id, filename, contentBase64 string) (store.Order, error) {
-	name, err := a.save(filename, contentBase64)
+	raw, err := decodeBase64(contentBase64)
 	if err != nil {
 		return store.Order{}, err
 	}
-	if err := a.backend.Store.SetPhoto(context.Background(), id, name); err != nil {
+	if err := checkImage(filename, raw); err != nil {
 		return store.Order{}, err
 	}
-	return a.backend.Store.OrderByID(context.Background(), id, true)
+	return a.uploadOrderPhoto(id, filename, raw)
 }
 
 func (a *App) UploadLogo(filename, contentBase64 string) (store.Settings, error) {
-	if err := a.requireAdmin(); err != nil {
-		return store.Settings{}, err
-	}
-	name, err := a.save(filename, contentBase64)
+	raw, err := decodeBase64(contentBase64)
 	if err != nil {
 		return store.Settings{}, err
 	}
-	if err := a.backend.Store.SetLogo(context.Background(), name); err != nil {
+	if err := checkImage(filename, raw); err != nil {
 		return store.Settings{}, err
 	}
-	return a.backend.Store.Settings(context.Background())
+	var st store.Settings
+	err = a.upload("/api/shop/logo", filename, raw, &st)
+	return st, err
 }
 
 func (a *App) ResetLogo() (store.Settings, error) {
-	if err := a.requireAdmin(); err != nil {
-		return store.Settings{}, err
-	}
-	if err := a.backend.Store.SetLogo(context.Background(), ""); err != nil {
-		return store.Settings{}, err
-	}
-	return a.backend.Store.Settings(context.Background())
+	var st store.Settings
+	err := a.call(http.MethodPost, "/api/shop/logo/reset", map[string]any{}, &st)
+	return st, err
 }
 
 func (a *App) UploadSiteImage(kind, label, filename, contentBase64 string) ([]store.SiteImage, error) {
-	if err := a.requireAdmin(); err != nil {
-		return nil, err
-	}
-	if kind != "cover" && kind != "gallery" {
-		kind = "gallery"
-	}
-	name, err := a.save(filename, contentBase64)
+	raw, err := decodeBase64(contentBase64)
 	if err != nil {
 		return nil, err
 	}
-	if err := a.backend.Store.AddImage(context.Background(), kind, label, name); err != nil {
+	if err := checkImage(filename, raw); err != nil {
 		return nil, err
 	}
-	return a.backend.Store.Images(context.Background())
+	path := "/api/shop/images?kind=" + url.QueryEscape(kind) + "&label=" + url.QueryEscape(label)
+	var list []store.SiteImage
+	err = a.upload(path, filename, raw, &list)
+	if list == nil {
+		list = []store.SiteImage{}
+	}
+	return list, err
 }
 
 func (a *App) DeleteImage(id string) error {
-	if err := a.requireAdmin(); err != nil {
-		return err
-	}
-	return a.backend.Store.DeleteImage(context.Background(), id)
+	return a.call(http.MethodDelete, "/api/shop/images/"+url.PathEscape(id), nil, nil)
 }
 
-func (a *App) save(filename, contentBase64 string) (string, error) {
-	raw, err := decodeBase64(contentBase64)
-	if err != nil {
-		return "", err
+func (a *App) uploadOrderPhoto(id, filename string, raw []byte) (store.Order, error) {
+	var order store.Order
+	err := a.upload("/api/shop/orders/"+url.PathEscape(id)+"/photo", filename, raw, &order)
+	return order, err
+}
+
+func (a *App) call(method, path string, in any, out any) error {
+	var body io.Reader
+	if in != nil {
+		buf, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(buf)
 	}
-	return files.Save(filepath.Join(a.backend.DataDir, "uploads"), filename, raw)
+	req, err := http.NewRequest(method, a.base+path, body)
+	if err != nil {
+		return err
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	a.mu.Lock()
+	token := a.token
+	a.mu.Unlock()
+	if token != "" {
+		req.AddCookie(&http.Cookie{Name: staffCookie, Value: token})
+	}
+	return a.finish(req, out)
+}
+
+func (a *App) upload(path, filename string, content []byte, out any) error {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	part, err := w.CreateFormFile("file", filename)
+	if err != nil {
+		return err
+	}
+	if _, err := part.Write(content); err != nil {
+		return err
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	req, err := http.NewRequest(http.MethodPost, a.base+path, &buf)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	a.mu.Lock()
+	token := a.token
+	a.mu.Unlock()
+	if token != "" {
+		req.AddCookie(&http.Cookie{Name: staffCookie, Value: token})
+	}
+	return a.finish(req, out)
+}
+
+func (a *App) finish(req *http.Request, out any) error {
+	resp, err := a.http.Do(req)
+	if err != nil {
+		return errors.New("не удалось связаться с сервером")
+	}
+	defer resp.Body.Close()
+	for _, c := range resp.Cookies() {
+		if c.Name != staffCookie {
+			continue
+		}
+		a.mu.Lock()
+		if c.MaxAge < 0 || c.Value == "" {
+			a.token = ""
+		} else {
+			a.token = c.Value
+		}
+		a.mu.Unlock()
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return errors.New("не удалось связаться с сервером")
+	}
+	if resp.StatusCode >= 400 {
+		var payload struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(raw, &payload)
+		if payload.Error == "" {
+			payload.Error = "ошибка сервера"
+		}
+		return errors.New(payload.Error)
+	}
+	if out == nil || len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return errors.New("некорректный ответ сервера")
+	}
+	return nil
+}
+
+func checkImage(filename string, content []byte) error {
+	ext := strings.ToLower(filepath.Ext(filename))
+	if ext == ".jpeg" {
+		ext = ".jpg"
+	}
+	switch ext {
+	case ".png", ".jpg", ".webp":
+	default:
+		return errors.New("нужна картинка png, jpg или webp до 2 МБ")
+	}
+	if len(content) == 0 || len(content) > 2<<20 || !files.LooksLikeImage(content, ext) {
+		return errors.New("нужна картинка png, jpg или webp до 2 МБ")
+	}
+	return nil
 }
 
 func decodeBase64(s string) ([]byte, error) {
@@ -294,5 +438,9 @@ func decodeBase64(s string) ([]byte, error) {
 	if i := strings.Index(s, ","); i >= 0 && strings.Contains(s[:i], "base64") {
 		s = s[i+1:]
 	}
-	return base64.StdEncoding.DecodeString(s)
+	raw, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		return nil, errors.New("нужна картинка png, jpg или webp до 2 МБ")
+	}
+	return raw, nil
 }

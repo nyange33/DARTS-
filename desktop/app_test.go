@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nyange33/darts/internal/httpapi"
 	"github.com/nyange33/darts/internal/run"
 	"github.com/nyange33/darts/internal/store"
 )
@@ -25,6 +27,7 @@ func TestBadPhotoDoesNotCreateOrder(t *testing.T) {
 	t.Setenv("DARTS_CONFIG", filepath.Join(t.TempDir(), "missing.env"))
 	t.Setenv("DATA_DIR", t.TempDir())
 	t.Setenv("SHOP_KEY", "test-shop-key")
+	t.Setenv("DARTS_ENV", "local")
 	t.Setenv("DARTS_ADMIN_PASSWORD", "")
 	t.Setenv("SERVER_URL", "")
 	backend, err := run.Open()
@@ -35,10 +38,21 @@ func TestBadPhotoDoesNotCreateOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer backend.Store.Close()
-	app := NewApp(backend)
+	app := serveForTest(t, backend)
+	unlock, err := backend.Store.LockAuth(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if err := backend.Store.ClearAuth(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.AdminSetup("correct-horse"); err != nil {
+		t.Fatal(err)
+	}
 	digits := fmt.Sprintf("902%07d", time.Now().UnixNano()%10_000_000)
 	phone := "+7 " + digits
-	before, err := app.ListOrders(digits, "", 20, 0)
+	before, err := app.ListOrders(digits, "", "", 20, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +62,7 @@ func TestBadPhotoDoesNotCreateOrder(t *testing.T) {
 	if err == nil {
 		t.Fatal("bad photo should fail")
 	}
-	after, err := app.ListOrders(digits, "", 20, 0)
+	after, err := app.ListOrders(digits, "", "", 20, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,6 +110,7 @@ func TestSettingsNeedAdmin(t *testing.T) {
 	if app.ServerURL() != "http://127.0.0.1:8741" {
 		t.Fatal(app.ServerURL())
 	}
+	app.use(serveAPI(t, backend))
 	if _, err := app.SaveSettings("DARTS", "#2F6FED", "ул. Ленина, 12"); err == nil || !strings.Contains(err.Error(), "администратор") {
 		t.Fatal(err)
 	}
@@ -112,4 +127,24 @@ func TestSettingsNeedAdmin(t *testing.T) {
 	if _, err := app.Reviews(); err == nil {
 		t.Fatal("reviews opened after logout")
 	}
+}
+
+func serveForTest(t *testing.T, backend *run.App) *App {
+	t.Helper()
+	app := NewApp(backend)
+	app.use(serveAPI(t, backend))
+	return app
+}
+
+func serveAPI(t *testing.T, backend *run.App) string {
+	t.Helper()
+	h := (&httpapi.Server{
+		Store:           backend.Store,
+		DataDir:         backend.DataDir,
+		AllowAdminSetup: backend.AllowAdminSetup,
+		TrustedProxies:  backend.TrustedProxies,
+	}).Handler()
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	return srv.URL
 }

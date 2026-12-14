@@ -48,8 +48,8 @@ func TestAdminEndpointsNeedLogin(t *testing.T) {
 		}
 	}
 	orders := shopDo(h, http.MethodGet, "/api/shop/orders", "")
-	if orders.Code != http.StatusOK {
-		t.Fatalf("orders still need the shop key: %d %s", orders.Code, orders.Body.String())
+	if orders.Code != http.StatusUnauthorized {
+		t.Fatalf("shop key must not open orders: %d %s", orders.Code, orders.Body.String())
 	}
 }
 

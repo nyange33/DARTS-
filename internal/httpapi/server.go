@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/nyange33/darts/internal/auth"
 	"github.com/nyange33/darts/internal/color"
 	"github.com/nyange33/darts/internal/files"
 	"github.com/nyange33/darts/internal/phone"
@@ -50,19 +50,26 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/client/orders/{id}/messages", s.clientMessages)
 	mux.HandleFunc("POST /api/client/orders/{id}/messages", s.clientPostMessage)
 
-	mux.HandleFunc("GET /api/shop/orders", s.shop(s.list))
-	mux.HandleFunc("POST /api/shop/orders", s.shop(s.create))
-	mux.HandleFunc("GET /api/shop/orders/{id}", s.shop(s.get))
-	mux.HandleFunc("POST /api/shop/orders/{id}/status", s.shop(s.setStatus))
-	mux.HandleFunc("POST /api/shop/orders/{id}/price", s.shop(s.setPrice))
-	mux.HandleFunc("POST /api/shop/orders/{id}/confirm", s.shop(s.confirm))
-	mux.HandleFunc("GET /api/shop/orders/{id}/messages", s.shop(s.staffMessages))
-	mux.HandleFunc("POST /api/shop/orders/{id}/messages", s.shop(s.staffPostMessage))
-	mux.HandleFunc("POST /api/shop/orders/{id}/photo", s.shop(s.uploadPhoto))
+	mux.HandleFunc("GET /api/shop/orders", s.staff(s.list))
+	mux.HandleFunc("POST /api/shop/orders", s.staff(s.create))
+	mux.HandleFunc("GET /api/shop/orders/{id}", s.staff(s.get))
+	mux.HandleFunc("DELETE /api/shop/orders/{id}", s.staff(s.deleteOrder))
+	mux.HandleFunc("POST /api/shop/orders/{id}/status", s.staff(s.setStatus))
+	mux.HandleFunc("POST /api/shop/orders/{id}/price", s.staff(s.setPrice))
+	mux.HandleFunc("POST /api/shop/orders/{id}/confirm", s.staff(s.confirm))
+	mux.HandleFunc("POST /api/shop/orders/{id}/assign", s.admin(s.assignOrder))
+	mux.HandleFunc("GET /api/shop/orders/{id}/messages", s.staff(s.staffMessages))
+	mux.HandleFunc("POST /api/shop/orders/{id}/messages", s.staff(s.staffPostMessage))
+	mux.HandleFunc("POST /api/shop/orders/{id}/photo", s.staff(s.uploadPhoto))
 	mux.HandleFunc("GET /api/admin/status", s.adminStatus)
 	mux.HandleFunc("POST /api/admin/setup", s.adminSetup)
 	mux.HandleFunc("POST /api/admin/login", s.adminLogin)
 	mux.HandleFunc("POST /api/admin/logout", s.adminLogout)
+	mux.HandleFunc("GET /api/admin/workers", s.admin(s.listWorkers))
+	mux.HandleFunc("POST /api/admin/workers", s.admin(s.createWorker))
+	mux.HandleFunc("POST /api/admin/workers/{id}", s.admin(s.updateWorker))
+	mux.HandleFunc("POST /api/admin/workers/{id}/password", s.admin(s.resetWorkerPassword))
+	mux.HandleFunc("DELETE /api/admin/workers/{id}", s.admin(s.deleteWorker))
 	mux.HandleFunc("GET /api/shop/settings", s.admin(s.getSettings))
 	mux.HandleFunc("PUT /api/shop/settings", s.admin(s.putSettings))
 	mux.HandleFunc("POST /api/shop/logo", s.admin(s.uploadLogo))
@@ -77,17 +84,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /uploads", s.serveUpload)
 	mux.HandleFunc("GET /uploads/", s.serveUpload)
 	return guardWrites(mux)
-}
-
-func (s *Server) shop(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		got := r.Header.Get("X-Shop-Key")
-		if subtle.ConstantTimeCompare([]byte(got), []byte(s.ShopKey)) != 1 {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "нужен ключ мастерской"})
-			return
-		}
-		next(w, r)
-	}
 }
 
 func guardWrites(next http.Handler) http.Handler {
@@ -230,7 +226,11 @@ func (s *Server) clientGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) confirm(w http.ResponseWriter, r *http.Request) {
-	if !staffRequest(r) && !s.allowClient(w, r) {
+	if staffRequest(r) {
+		if !s.allowOrder(w, r) {
+			return
+		}
+	} else if !s.allowClient(w, r) {
 		return
 	}
 	o, err := s.Store.ConfirmPrice(r.Context(), r.PathValue("id"))
@@ -271,6 +271,9 @@ func (s *Server) clientMessages(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) staffMessages(w http.ResponseWriter, r *http.Request) {
+	if !s.allowOrder(w, r) {
+		return
+	}
 	s.messages(w, r, true)
 }
 
@@ -295,6 +298,9 @@ func (s *Server) clientPostMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) staffPostMessage(w http.ResponseWriter, r *http.Request) {
+	if !s.allowOrder(w, r) {
+		return
+	}
 	s.postMessage(w, r, "worker")
 }
 
@@ -317,7 +323,12 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
-	res, err := s.Store.List(r.Context(), q.Get("q"), q.Get("status"), limit, offset)
+	account := accountFrom(r)
+	assignee := strings.TrimSpace(q.Get("assignee"))
+	if account.Role != auth.RoleAdmin {
+		assignee = account.ID
+	}
+	res, err := s.Store.List(r.Context(), q.Get("q"), q.Get("status"), assignee, limit, offset)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -330,6 +341,10 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
+	account := accountFrom(r)
+	if account.Role != auth.RoleAdmin {
+		body.AssignedTo = account.ID
+	}
 	o, err := s.Store.CreateOrder(r.Context(), body)
 	if err != nil {
 		writeErr(w, err)
@@ -339,6 +354,9 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) get(w http.ResponseWriter, r *http.Request) {
+	if !s.allowOrder(w, r) {
+		return
+	}
 	o, err := s.Store.OrderByID(r.Context(), r.PathValue("id"), true)
 	if err != nil {
 		writeErr(w, err)
@@ -348,6 +366,9 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) setStatus(w http.ResponseWriter, r *http.Request) {
+	if !s.allowOrder(w, r) {
+		return
+	}
 	var body struct {
 		Status string `json:"status"`
 	}
@@ -363,6 +384,9 @@ func (s *Server) setStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) setPrice(w http.ResponseWriter, r *http.Request) {
+	if !s.allowOrder(w, r) {
+		return
+	}
 	var body struct {
 		DiagnosisAmount int `json:"diagnosisAmount"`
 		RepairAmount    int `json:"repairAmount"`
@@ -426,6 +450,9 @@ func (s *Server) resetLogo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) uploadPhoto(w http.ResponseWriter, r *http.Request) {
+	if !s.allowOrder(w, r) {
+		return
+	}
 	name, err := s.saveUpload(r)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -531,6 +558,46 @@ func (s *Server) saveUpload(r *http.Request) (string, error) {
 		return "", errors.New("нужна картинка png, jpg или webp до 2 МБ")
 	}
 	return files.Save(filepath.Join(s.DataDir, "uploads"), "upload"+ext, buf)
+}
+
+func (s *Server) allowOrder(w http.ResponseWriter, r *http.Request) bool {
+	o, err := s.Store.OrderByID(r.Context(), r.PathValue("id"), true)
+	if err != nil {
+		writeErr(w, err)
+		return false
+	}
+	account := accountFrom(r)
+	if account.Role != auth.RoleAdmin && o.AssignedTo != account.ID {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "не найдено"})
+		return false
+	}
+	return true
+}
+
+func (s *Server) deleteOrder(w http.ResponseWriter, r *http.Request) {
+	if !s.allowOrder(w, r) {
+		return
+	}
+	if err := s.Store.DeleteOrder(r.Context(), r.PathValue("id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) assignOrder(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		UserID string `json:"userId"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	o, err := s.Store.AssignOrder(r.Context(), r.PathValue("id"), body.UserID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, o)
 }
 
 func staffRequest(r *http.Request) bool {
