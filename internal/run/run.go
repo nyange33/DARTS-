@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
@@ -14,17 +15,34 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nyange33/darts/internal/auth"
 	"github.com/nyange33/darts/internal/config"
 	"github.com/nyange33/darts/internal/httpapi"
+	"github.com/nyange33/darts/internal/siteassets"
 	"github.com/nyange33/darts/internal/store"
 )
 
 type App struct {
-	Store          *store.Store
-	ShopKey        string
-	DataDir        string
-	Addr           string
-	TrustedProxies []*net.IPNet
+	Store           *store.Store
+	ShopKey         string
+	DataDir         string
+	Addr            string
+	ServerURL       string
+	AllowAdminSetup bool
+	TrustedProxies  []*net.IPNet
+}
+
+// Notice — текст старта, который можно показать целиком: пароля в нём нет.
+type Notice struct{ Text string }
+
+func (n Notice) Error() string { return n.Text }
+
+func FormatOpenError(err error) string {
+	var note Notice
+	if errors.As(err, &note) {
+		return note.Text
+	}
+	return config.ConnectionErrorText(err, config.Load())
 }
 
 func Open() (*App, error) {
@@ -50,13 +68,48 @@ func Open() (*App, error) {
 		st.Close()
 		return nil, err
 	}
+	if err := initAdmin(ctx, st, cfg); err != nil {
+		st.Close()
+		return nil, err
+	}
 	return &App{
-		Store:          st,
-		ShopKey:        key,
-		DataDir:        cfg.DataDir,
-		Addr:           cfg.Addr,
-		TrustedProxies: trusted,
+		Store:           st,
+		ShopKey:         key,
+		DataDir:         cfg.DataDir,
+		Addr:            cfg.Addr,
+		ServerURL:       cfg.ServerURL,
+		AllowAdminSetup: !cfg.Production(),
+		TrustedProxies:  trusted,
 	}, nil
+}
+
+func initAdmin(ctx context.Context, st *store.Store, cfg config.Config) error {
+	pw := strings.TrimSpace(cfg.AdminPassword)
+	if pw == "" {
+		if cfg.Production() {
+			exists, err := st.AdminExists(ctx)
+			if err != nil {
+				return err
+			}
+			if !exists {
+				log.Printf("пароль администратора не задан: укажите DARTS_ADMIN_PASSWORD или выполните darts admin reset-password")
+			}
+		}
+		return nil
+	}
+	created, err := st.EnsureAdmin(ctx, pw)
+	if err != nil {
+		if errors.Is(err, auth.ErrPasswordShort) || errors.Is(err, auth.ErrPasswordLong) {
+			return Notice{Text: err.Error()}
+		}
+		return err
+	}
+	if created {
+		log.Printf("пароль администратора записан")
+		return nil
+	}
+	log.Printf("DARTS_ADMIN_PASSWORD не применён: пароль администратора уже задан")
+	return nil
 }
 
 func loadShopKey(ctx context.Context, st *store.Store, dataDir string) (string, error) {
@@ -98,7 +151,13 @@ func (a *App) Bind() (net.Listener, error) {
 }
 
 func (a *App) Serve(ln net.Listener, site fs.FS) error {
-	api := (&httpapi.Server{Store: a.Store, ShopKey: a.ShopKey, DataDir: a.DataDir, TrustedProxies: a.TrustedProxies}).Handler()
+	api := (&httpapi.Server{
+		Store:           a.Store,
+		ShopKey:         a.ShopKey,
+		DataDir:         a.DataDir,
+		TrustedProxies:  a.TrustedProxies,
+		AllowAdminSetup: a.AllowAdminSetup,
+	}).Handler()
 	log.Printf("DARTS слушает http://%s", a.Addr)
 	return http.Serve(ln, withSite(api, site))
 }
@@ -109,6 +168,21 @@ func (a *App) Listen(site fs.FS) error {
 		return err
 	}
 	return a.Serve(ln, site)
+}
+
+func RunSite() {
+	app, err := Open()
+	if err != nil {
+		log.Fatal(FormatOpenError(err))
+	}
+	defer app.Store.Close()
+	root, err := fs.Sub(siteassets.FS, "dist")
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := app.Listen(root); err != nil {
+		log.Fatal(err)
+	}
 }
 
 // ListenErrorText — текст окна, если сайт не открылся. Пароль базы сюда не входит.

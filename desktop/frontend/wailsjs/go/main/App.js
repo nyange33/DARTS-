@@ -1,4 +1,9 @@
 export function AssetBase() { return window['go']['main']['App']['AssetBase'](); }
+export function ServerURL() { return window['go']['main']['App']['ServerURL'](); }
+export function AdminStatus() { return window['go']['main']['App']['AdminStatus'](); }
+export function AdminSetup(password) { return window['go']['main']['App']['AdminSetup'](password); }
+export function AdminLogin(password) { return window['go']['main']['App']['AdminLogin'](password); }
+export function AdminLogout() { return window['go']['main']['App']['AdminLogout'](); }
 export function ListOrders(query, status, limit, offset) { return window['go']['main']['App']['ListOrders'](query, status, limit, offset); }
 export function CreateOrder(input, filename, contentBase64) { return window['go']['main']['App']['CreateOrder'](input, filename, contentBase64); }
 export function GetOrder(id) { return window['go']['main']['App']['GetOrder'](id); }

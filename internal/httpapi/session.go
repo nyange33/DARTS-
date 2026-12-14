@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -73,11 +74,13 @@ func (s *Server) setClientSession(w http.ResponseWriter, r *http.Request, phone,
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   7 * 24 * 3600,
 	}
-	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
-		cookie.Secure = true
-	}
+	cookie.Secure = cookieSecure(r)
 	http.SetCookie(w, cookie)
 	return nil
+}
+
+func cookieSecure(r *http.Request) bool {
+	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
 
 func (s *Server) clearClientSession(w http.ResponseWriter) {

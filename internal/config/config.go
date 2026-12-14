@@ -25,6 +25,9 @@ type Config struct {
 	DataDir        string
 	DatabaseURL    string
 	TrustedProxies string
+	Env            string
+	ServerURL      string
+	AdminPassword  string
 }
 
 func Load() Config {
@@ -42,6 +45,12 @@ func Load() Config {
 	apply(environ(), &cfg)
 	if cfg.DatabaseURL == "" {
 		cfg.DatabaseURL = urlFor(cfg)
+	}
+	if strings.TrimSpace(cfg.Env) == "" {
+		cfg.Env = "local"
+	}
+	if strings.TrimSpace(cfg.ServerURL) == "" {
+		cfg.ServerURL = "http://127.0.0.1:8741"
 	}
 	return cfg
 }
@@ -111,6 +120,7 @@ func environ() map[string]string {
 	keys := []string{
 		"DATABASE_URL", "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB",
 		"DB_HOST", "DB_PORT", "ADDR", "PORT", "DATA_DIR", "TRUSTED_PROXIES",
+		"DARTS_ENV", "SERVER_URL", "DARTS_ADMIN_PASSWORD",
 	}
 	out := map[string]string{}
 	for _, key := range keys {
@@ -136,6 +146,9 @@ func apply(vals map[string]string, cfg *Config) {
 	set("ADDR", &cfg.Addr)
 	set("DATA_DIR", &cfg.DataDir)
 	set("TRUSTED_PROXIES", &cfg.TrustedProxies)
+	set("DARTS_ENV", &cfg.Env)
+	set("SERVER_URL", &cfg.ServerURL)
+	set("DARTS_ADMIN_PASSWORD", &cfg.AdminPassword)
 	if cfg.Addr == "" || (vals["PORT"] != "" && vals["ADDR"] == "") {
 		if port := vals["PORT"]; port != "" {
 			cfg.Addr = "0.0.0.0:" + port
@@ -146,10 +159,19 @@ func apply(vals map[string]string, cfg *Config) {
 // Validate останавливает рабочий запуск без пароля базы.
 // Локальная сборка пароль не требует: его задают в config.env по образцу.
 func (c Config) Validate() error {
-	if !passwordRequired() || c.hasPassword() {
+	if c.hasPassword() || (!passwordRequired() && !c.Production()) {
 		return nil
 	}
 	return errors.New("не задан пароль базы: укажите POSTGRES_PASSWORD в config.env или в окружении, либо пароль в DATABASE_URL")
+}
+
+func (c Config) Production() bool {
+	switch strings.ToLower(strings.TrimSpace(c.Env)) {
+	case "production", "prod":
+		return true
+	default:
+		return false
+	}
 }
 
 func (c Config) hasPassword() bool {
@@ -197,7 +219,7 @@ func redactSecrets(msg string, cfg Config) string {
 	msg = userinfoPassword.ReplaceAllString(msg, "${1}••••@")
 	msg = kvPassword.ReplaceAllString(msg, "${1}••••")
 	done := map[string]bool{}
-	for _, secret := range []string{cfg.Password, passwordInURL(cfg.DatabaseURL)} {
+	for _, secret := range []string{cfg.Password, cfg.AdminPassword, passwordInURL(cfg.DatabaseURL)} {
 		if len(secret) < 4 || done[secret] {
 			continue
 		}

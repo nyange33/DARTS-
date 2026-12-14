@@ -3,18 +3,29 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 
+	"github.com/nyange33/darts/internal/auth"
 	"github.com/nyange33/darts/internal/color"
 	"github.com/nyange33/darts/internal/files"
+	"github.com/nyange33/darts/internal/httpapi"
 	"github.com/nyange33/darts/internal/run"
 	"github.com/nyange33/darts/internal/store"
 )
 
 type App struct {
-	ctx     context.Context
-	backend *run.App
+	ctx        context.Context
+	backend    *run.App
+	mu         sync.Mutex
+	adminToken string
+}
+
+type AdminStatus struct {
+	NeedsSetup bool `json:"needsSetup"`
+	LoggedIn   bool `json:"loggedIn"`
 }
 
 func NewApp(backend *run.App) *App {
@@ -25,6 +36,94 @@ func (a *App) startup(ctx context.Context) { a.ctx = ctx }
 
 func (a *App) AssetBase() string {
 	return "http://" + a.backend.Addr
+}
+
+func (a *App) ServerURL() string {
+	if a.backend == nil || strings.TrimSpace(a.backend.ServerURL) == "" {
+		return "http://127.0.0.1:8741"
+	}
+	return a.backend.ServerURL
+}
+
+func (a *App) AdminStatus() (AdminStatus, error) {
+	exists, err := a.backend.Store.AdminExists(context.Background())
+	if err != nil {
+		return AdminStatus{}, err
+	}
+	return AdminStatus{NeedsSetup: !exists, LoggedIn: a.adminOK()}, nil
+}
+
+func (a *App) AdminSetup(password string) error {
+	if !httpapi.AllowKeyed("admin", "desktop") {
+		return errors.New("слишком много попыток, подождите")
+	}
+	created, err := a.backend.Store.EnsureAdmin(context.Background(), password)
+	if err != nil {
+		return err
+	}
+	if !created {
+		return errors.New("пароль администратора уже задан")
+	}
+	return a.rememberAdmin(password)
+}
+
+func (a *App) AdminLogin(password string) error {
+	if !httpapi.AllowKeyed("admin", "desktop") {
+		return errors.New("слишком много попыток, подождите")
+	}
+	return a.rememberAdmin(password)
+}
+
+func (a *App) AdminLogout() error {
+	a.mu.Lock()
+	token := a.adminToken
+	a.adminToken = ""
+	a.mu.Unlock()
+	return a.backend.Store.DeleteSession(context.Background(), token)
+}
+
+func (a *App) rememberAdmin(password string) error {
+	id, err := a.backend.Store.CheckAdminPassword(context.Background(), password)
+	if errors.Is(err, store.ErrBadPassword) {
+		return errors.New("неверный пароль")
+	}
+	if err != nil {
+		return err
+	}
+	token, err := a.backend.Store.CreateSession(context.Background(), id, auth.SessionTTL)
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.adminToken = token
+	a.mu.Unlock()
+	return nil
+}
+
+func (a *App) adminOK() bool {
+	a.mu.Lock()
+	token := a.adminToken
+	a.mu.Unlock()
+	if token == "" {
+		return false
+	}
+	account, err := a.backend.Store.AccountByToken(context.Background(), token)
+	if err != nil || account.Role != auth.RoleAdmin {
+		a.mu.Lock()
+		if a.adminToken == token {
+			a.adminToken = ""
+		}
+		a.mu.Unlock()
+		return false
+	}
+	return true
+}
+
+func (a *App) requireAdmin() error {
+	if !a.adminOK() {
+		return errors.New("войдите как администратор")
+	}
+	return nil
 }
 
 func (a *App) ListOrders(query, status string, limit, offset int) (store.ListResult, error) {
@@ -85,6 +184,9 @@ func (a *App) Settings() (store.Settings, error) {
 }
 
 func (a *App) SaveSettings(name, rawColor, address string) (store.Settings, error) {
+	if err := a.requireAdmin(); err != nil {
+		return store.Settings{}, err
+	}
 	parsed, err := color.Parse(rawColor)
 	if err != nil {
 		return store.Settings{}, err
@@ -93,18 +195,30 @@ func (a *App) SaveSettings(name, rawColor, address string) (store.Settings, erro
 }
 
 func (a *App) Reviews() ([]store.Review, error) {
+	if err := a.requireAdmin(); err != nil {
+		return nil, err
+	}
 	return a.backend.Store.Reviews(context.Background(), false)
 }
 
 func (a *App) AddReview(name, body string, stars int) (store.Review, error) {
+	if err := a.requireAdmin(); err != nil {
+		return store.Review{}, err
+	}
 	return a.backend.Store.AddReview(context.Background(), name, body, stars)
 }
 
 func (a *App) PublishReview(id string, published bool) error {
+	if err := a.requireAdmin(); err != nil {
+		return err
+	}
 	return a.backend.Store.PublishReview(context.Background(), id, published)
 }
 
 func (a *App) Images() ([]store.SiteImage, error) {
+	if err := a.requireAdmin(); err != nil {
+		return nil, err
+	}
 	return a.backend.Store.Images(context.Background())
 }
 
@@ -120,6 +234,9 @@ func (a *App) UploadOrderPhoto(id, filename, contentBase64 string) (store.Order,
 }
 
 func (a *App) UploadLogo(filename, contentBase64 string) (store.Settings, error) {
+	if err := a.requireAdmin(); err != nil {
+		return store.Settings{}, err
+	}
 	name, err := a.save(filename, contentBase64)
 	if err != nil {
 		return store.Settings{}, err
@@ -131,6 +248,9 @@ func (a *App) UploadLogo(filename, contentBase64 string) (store.Settings, error)
 }
 
 func (a *App) ResetLogo() (store.Settings, error) {
+	if err := a.requireAdmin(); err != nil {
+		return store.Settings{}, err
+	}
 	if err := a.backend.Store.SetLogo(context.Background(), ""); err != nil {
 		return store.Settings{}, err
 	}
@@ -138,6 +258,9 @@ func (a *App) ResetLogo() (store.Settings, error) {
 }
 
 func (a *App) UploadSiteImage(kind, label, filename, contentBase64 string) ([]store.SiteImage, error) {
+	if err := a.requireAdmin(); err != nil {
+		return nil, err
+	}
 	if kind != "cover" && kind != "gallery" {
 		kind = "gallery"
 	}
@@ -152,6 +275,9 @@ func (a *App) UploadSiteImage(kind, label, filename, contentBase64 string) ([]st
 }
 
 func (a *App) DeleteImage(id string) error {
+	if err := a.requireAdmin(); err != nil {
+		return err
+	}
 	return a.backend.Store.DeleteImage(context.Background(), id)
 }
 

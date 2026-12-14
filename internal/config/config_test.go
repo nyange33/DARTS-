@@ -26,6 +26,8 @@ func TestLoadFileAndEnv(t *testing.T) {
 	t.Setenv("ADDR", "")
 	t.Setenv("DATA_DIR", "")
 	t.Setenv("TRUSTED_PROXIES", "")
+	t.Setenv("DARTS_ADMIN_PASSWORD", "")
+	t.Setenv("SERVER_URL", "")
 
 	fromFile := Load()
 	if fromFile.Password != "999" || fromFile.User != "darts" {
@@ -50,9 +52,14 @@ func TestLoadHasNoBuiltInPassword(t *testing.T) {
 	t.Setenv("DARTS_ENV", "")
 	t.Setenv("POSTGRES_PASSWORD", "")
 	t.Setenv("DATABASE_URL", "")
+	t.Setenv("DARTS_ADMIN_PASSWORD", "")
+	t.Setenv("SERVER_URL", "")
 	cfg := Load()
 	if cfg.Password != "" {
 		t.Fatalf("password defaulted to %q", cfg.Password)
+	}
+	if cfg.ServerURL != "http://127.0.0.1:8741" || cfg.Env != "local" || cfg.AdminPassword != "" {
+		t.Fatalf("defaults: %+v", cfg)
 	}
 }
 
@@ -72,6 +79,51 @@ func TestTrustedProxiesFromFile(t *testing.T) {
 	t.Setenv("TRUSTED_PROXIES", "127.0.0.1")
 	if got := Load().TrustedProxies; got != "127.0.0.1" {
 		t.Fatal(got)
+	}
+}
+
+func TestFileEnvProductionRequiresPassword(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.env")
+	if err := os.WriteFile(path, []byte("DARTS_ENV=production\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DARTS_CONFIG", path)
+	t.Setenv("DARTS_ENV", "")
+	t.Setenv("POSTGRES_PASSWORD", "")
+	t.Setenv("DATABASE_URL", "")
+	t.Setenv("DARTS_ADMIN_PASSWORD", "")
+	cfg := Load()
+	if !cfg.Production() {
+		t.Fatal(cfg.Env)
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("file DARTS_ENV=production started without a database password")
+	}
+}
+
+func TestAdminPasswordIsNotADatabasePassword(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.env")
+	body := "DARTS_ADMIN_PASSWORD=correct-horse\nSERVER_URL=http://shop.example\nPOSTGRES_PASSWORD=999\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DARTS_CONFIG", path)
+	t.Setenv("DARTS_ENV", "")
+	t.Setenv("DARTS_ADMIN_PASSWORD", "")
+	t.Setenv("SERVER_URL", "")
+	t.Setenv("DATABASE_URL", "")
+	t.Setenv("POSTGRES_PASSWORD", "")
+	cfg := Load()
+	if cfg.AdminPassword != "correct-horse" || cfg.ServerURL != "http://shop.example" {
+		t.Fatal(cfg.AdminPassword, cfg.ServerURL)
+	}
+	if strings.Contains(cfg.DatabaseURL, "correct-horse") {
+		t.Fatal(cfg.DatabaseURL)
+	}
+	if strings.Contains(redactSecrets("driver correct-horse failed", cfg), "correct-horse") {
+		t.Fatal("admin password leaked")
 	}
 }
 

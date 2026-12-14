@@ -25,6 +25,7 @@ services:
     env_file:
       - config.env
     environment:
+      DARTS_ENV: local
       ADDR: 0.0.0.0:8741
       DATA_DIR: /data
       DISPLAY: ${DISPLAY:-:1}
