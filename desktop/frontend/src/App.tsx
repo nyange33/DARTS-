@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import * as api from "../wailsjs/go/main/App";
 
 type Order = {
@@ -30,6 +30,20 @@ const STATUSES = [...FLOW, "Отменён"];
 const PALETTE = ["#2F6FED", "#0F766E", "#0E7490", "#B45309", "#7C3AED", "#667085"];
 const KITS = ["Без аксессуаров", "Зарядка", "Коробка", "Полный комплект"];
 const PAGE = 6;
+const HISTORY_PAGE = 30;
+const CHAT_PAGE = 50;
+const LIST_POLL_MS = 8000;
+const CHAT_POLL_MS = 4000;
+const MAX_AMOUNT = 2147483647;
+
+function parseAmount(raw: string) {
+  const s = raw.trim();
+  if (s === "") return 0;
+  if (!/^\d+$/.test(s)) throw new Error("сумма должна быть целым числом от 0");
+  const n = Number(s);
+  if (n > MAX_AMOUNT) throw new Error("сумма слишком большая");
+  return n;
+}
 
 function money(n: number) {
   return `${Math.round(n).toLocaleString("ru-RU")} ₽`;
@@ -104,34 +118,49 @@ export default function App() {
   const [settings, setSettings] = useState<Settings>({ name: "DARTS", color: "#2F6FED", address: "" });
   const [base, setBase] = useState("");
   const [orders, setOrders] = useState<Order[]>([]);
+  const [matched, setMatched] = useState(0);
   const [counts, setCounts] = useState({ total: 0, inWork: 0, ready: 0, issued: 0 });
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Order | null>(null);
   const [chatId, setChatId] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const listReq = useRef({ q: "", status: "", limit: PAGE, offset: 0 });
 
   useEffect(() => {
     document.documentElement.style.setProperty("--accent", settings.color || "#2F6FED");
   }, [settings.color]);
 
-  async function load(q = query) {
-    setError("");
+  async function load(q: string, status: string, limit: number, offset: number, silent = false) {
+    listReq.current = { q, status, limit, offset };
+    if (!silent) setError("");
     try {
-      const [list, st, origin] = await Promise.all([api.ListOrders(q), api.Settings(), api.AssetBase()]);
+      const [list, st, origin] = await Promise.all([
+        api.ListOrders(q, status, limit, offset),
+        api.Settings(),
+        api.AssetBase(),
+      ]);
       setOrders(list.orders || []);
+      setMatched(list.matched || 0);
       setCounts(list.counts || { total: 0, inWork: 0, ready: 0, issued: 0 });
       setSettings(st);
       setBase(origin);
     } catch (e) {
-      setError(textOf(e));
+      if (!silent) setError(textOf(e));
     } finally {
       setLoading(false);
     }
   }
 
+  const loadRef = useRef(load);
+  loadRef.current = load;
+
   useEffect(() => {
-    load("");
+    const timer = window.setInterval(() => {
+      const c = listReq.current;
+      void loadRef.current(c.q, c.status, c.limit, c.offset, true);
+    }, LIST_POLL_MS);
+    return () => window.clearInterval(timer);
   }, []);
 
   function go(next: Tab) {
@@ -152,9 +181,11 @@ export default function App() {
         <Orders
           loading={loading}
           orders={orders}
+          matched={matched}
           counts={counts}
           query={query}
-          onQuery={(value) => { setQuery(value); load(value); }}
+          onQuery={setQuery}
+          onLoad={(status, limit, offset) => { void load(query, status, limit, offset); }}
           onOpen={setSelected}
           onCreate={() => go("new")}
         />
@@ -165,13 +196,17 @@ export default function App() {
           base={base}
           address={settings.address}
           onBack={() => setSelected(null)}
-          onChange={(order) => { setSelected(order); load(); }}
+          onChange={(order) => {
+            setSelected(order);
+            const c = listReq.current;
+            void load(c.q, c.status, c.limit, c.offset);
+          }}
           onChat={() => openChat(selected)}
           onError={setError}
         />
       )}
-      {tab === "new" && <Create onBack={() => go("orders")} onCreated={(order) => { setSelected(order); setTab("orders"); load(); }} onError={setError} />}
-      {tab === "chat" && <ChatDesk orders={orders} selectedId={chatId} onSelect={setChatId} onError={setError} />}
+      {tab === "new" && <Create onBack={() => go("orders")} onCreated={(order) => { setSelected(order); setTab("orders"); const c = listReq.current; void load(c.q, c.status, c.limit, c.offset); }} onError={setError} />}
+      {tab === "chat" && <ChatDesk selectedId={chatId} onSelect={setChatId} onError={setError} />}
       {tab === "settings" && <SettingsScreen settings={settings} base={base} onSaved={setSettings} onError={setError} />}
     </Shell>
   );
@@ -245,9 +280,11 @@ function Shell(props: {
 function Orders(props: {
   loading: boolean;
   orders: Order[];
+  matched: number;
   counts: { total: number; inWork: number; ready: number; issued: number };
   query: string;
   onQuery: (q: string) => void;
+  onLoad: (status: string, limit: number, offset: number) => void;
   onOpen: (o: Order) => void;
   onCreate: () => void;
 }) {
@@ -255,13 +292,24 @@ function Orders(props: {
   const [status, setStatus] = useState("");
   const [filters, setFilters] = useState(false);
   const [page, setPage] = useState(1);
-  const filtered = props.orders.filter((o) => !status || o.status === status);
-  const pages = Math.max(1, Math.ceil(filtered.length / PAGE));
-  const slice = filtered.slice((page - 1) * PAGE, page * PAGE);
-  const shownFrom = filtered.length === 0 ? 0 : (page - 1) * PAGE + 1;
-  const shownTo = Math.min(page * PAGE, filtered.length);
+  const pageSize = view === "history" ? HISTORY_PAGE : PAGE;
+  const filterKey = `${props.query}\0${status}\0${view}`;
+  const seenFilter = useRef(filterKey);
+  let activePage = page;
+  if (seenFilter.current !== filterKey) {
+    seenFilter.current = filterKey;
+    activePage = 1;
+    if (page !== 1) setPage(1);
+  }
+  const filtered = props.orders;
+  const pages = Math.max(1, Math.ceil(props.matched / pageSize));
+  const slice = filtered;
+  const shownFrom = filtered.length === 0 ? 0 : (activePage - 1) * pageSize + 1;
+  const shownTo = (activePage - 1) * pageSize + filtered.length;
 
-  useEffect(() => { setPage(1); }, [props.query, status, view]);
+  useEffect(() => {
+    props.onLoad(status, pageSize, (activePage - 1) * pageSize);
+  }, [props.query, status, page, view]);
 
   const groups = useMemo(() => {
     const map = new Map<string, Order[]>();
@@ -336,22 +384,29 @@ function Orders(props: {
             </tbody>
           </table>
         )}
-        {view === "all" && filtered.length > 0 && (
+        {filtered.length > 0 && (
           <div className="pager">
-            <span>Показано {shownFrom}–{shownTo} из {filtered.length} заказов</span>
+            <span>
+              {view === "history"
+                ? `${filtered.length} на этой странице · ${groups.length} ${daysWord(groups.length)} · всего ${props.matched}`
+                : `Показано ${shownFrom}–${shownTo} из ${props.matched} заказов`}
+            </span>
             <div className="pages">
-              {Array.from({ length: pages }, (_, i) => (
-                <button key={i + 1} className={page === i + 1 ? "on" : ""} onClick={() => setPage(i + 1)}>{i + 1}</button>
+              {pageWindow(page, pages).map((n) => (
+                <button key={n} className={page === n ? "on" : ""} onClick={() => setPage(n)}>{n}</button>
               ))}
             </div>
           </div>
         )}
-        {view === "history" && filtered.length > 0 && (
-          <div className="pager"><span>{filtered.length} заказов за {groups.length} {daysWord(groups.length)}</span></div>
-        )}
       </div>
     </>
   );
+}
+
+function pageWindow(page: number, pages: number) {
+  const end = Math.min(pages, Math.max(page + 3, 7));
+  const start = Math.max(1, end - 6);
+  return Array.from({ length: end - start + 1 }, (_, i) => start + i);
 }
 
 function OrderRow(props: { order: Order; when: string; onOpen: (o: Order) => void }) {
@@ -407,8 +462,8 @@ function Create(props: { onBack: () => void; onCreated: (o: Order) => void; onEr
         serialNumber: form.serialNumber,
         kit: form.kit,
         fault: form.fault,
-        diagnosisAmount: Number(form.diagnosisAmount || 0),
-        repairAmount: Number(form.repairAmount || 0),
+        diagnosisAmount: parseAmount(form.diagnosisAmount),
+        repairAmount: parseAmount(form.repairAmount),
       }, filename, content);
       props.onCreated(order);
     } catch (err) {
@@ -497,6 +552,8 @@ function Card(props: {
   const [diag, setDiag] = useState(String(props.order.diagnosisAmount));
   const [repair, setRepair] = useState(String(props.order.repairAmount));
   const locked = props.order.status !== "Принят" && props.order.status !== "Диагностика";
+  const amountsSame = diag.trim() === String(props.order.diagnosisAmount) && repair.trim() === String(props.order.repairAmount);
+  const saveDisabled = locked || (props.order.priceConfirmed && amountsSame);
 
   useEffect(() => {
     setDiag(String(props.order.diagnosisAmount));
@@ -524,6 +581,25 @@ function Card(props: {
     } catch (e) {
       props.onError(textOf(e));
     }
+  }
+
+  async function savePrice() {
+    props.onError("");
+    let diagnosis: number;
+    let repairAmount: number;
+    try {
+      diagnosis = parseAmount(diag);
+      repairAmount = parseAmount(repair);
+    } catch (e) {
+      props.onError(textOf(e));
+      return;
+    }
+    const changed = diagnosis !== props.order.diagnosisAmount || repairAmount !== props.order.repairAmount;
+    if (props.order.priceConfirmed && changed) {
+      const ok = window.confirm("Сумма изменилась. Клиент подтверждал другую цену, подтверждение будет сброшено. Сохранить?");
+      if (!ok) return;
+    }
+    await run(() => api.SetPrice(props.order.id, diagnosis, repairAmount));
   }
 
   return (
@@ -577,7 +653,7 @@ function Card(props: {
             {props.order.priceConfirmed ? "Цена подтверждена" : "Клиент ещё не подтвердил цену"}
           </p>
           <div className="row">
-            <button className="btn ghost" disabled={locked} onClick={() => run(() => api.SetPrice(props.order.id, Number(diag || 0), Number(repair || 0)))}>Сохранить сумму</button>
+            <button className="btn ghost" disabled={saveDisabled} onClick={() => { void savePrice(); }}>Сохранить сумму</button>
             {props.order.status === "Диагностика" && !props.order.priceConfirmed && (
               <button className="btn ghost" onClick={() => run(() => api.ConfirmInPerson(props.order.id))}>Подтвердил на месте</button>
             )}
@@ -590,25 +666,72 @@ function Card(props: {
   );
 }
 
-function ChatDesk(props: { orders: Order[]; selectedId: string; onSelect: (id: string) => void; onError: (s: string) => void }) {
+function ChatDesk(props: { selectedId: string; onSelect: (id: string) => void; onError: (s: string) => void }) {
+  const [dialogs, setDialogs] = useState<Order[]>([]);
+  const [matched, setMatched] = useState(0);
+  const [pinned, setPinned] = useState<Order | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [text, setText] = useState("");
   const [find, setFind] = useState("");
-  const id = props.selectedId || props.orders[0]?.id || "";
-  const order = props.orders.find((o) => o.id === id);
-  const dialogs = props.orders.filter((o) => {
-    const q = find.trim().toLowerCase();
-    return !q || o.clientName.toLowerCase().includes(q) || o.model.toLowerCase().includes(q) || o.number.includes(q);
-  });
+  const [needle, setNeedle] = useState("");
+  const [ready, setReady] = useState(false);
+  const dialogsRef = useRef<Order[]>([]);
+  const id = props.selectedId || dialogs[0]?.id || "";
+  const order = dialogs.find((o) => o.id === id) || (pinned?.id === id ? pinned : undefined);
 
   useEffect(() => {
-    if (!props.selectedId && props.orders[0]) props.onSelect(props.orders[0].id);
-  }, [props.orders, props.selectedId]);
+    const timer = window.setTimeout(() => setNeedle(find.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [find]);
+
+  function remember(list: Order[]) {
+    dialogsRef.current = list;
+    setDialogs(list);
+  }
+
+  useEffect(() => {
+    let stop = false;
+    const pull = (limit: number) => api.ListOrders(needle, "", limit, 0).then((res) => {
+      if (stop) return;
+      remember((res.orders || []) as Order[]);
+      setMatched(res.matched || 0);
+    });
+    pull(CHAT_PAGE).catch((e) => { if (!stop) props.onError(textOf(e)); }).finally(() => { if (!stop) setReady(true); });
+    const timer = window.setInterval(() => {
+      const have = Math.max(CHAT_PAGE, dialogsRef.current.length);
+      pull(Math.min(100, have)).catch(() => {});
+    }, LIST_POLL_MS);
+    return () => { stop = true; window.clearInterval(timer); };
+  }, [needle]);
+
+  useEffect(() => {
+    if (!props.selectedId && dialogs[0]) props.onSelect(dialogs[0].id);
+  }, [dialogs, props.selectedId]);
+
+  useEffect(() => {
+    if (!id || dialogs.some((o) => o.id === id)) {
+      setPinned(null);
+      return;
+    }
+    api.GetOrder(id).then((o) => setPinned(o as Order)).catch(() => {});
+  }, [id, dialogs]);
 
   useEffect(() => {
     if (!id) return;
-    api.Messages(id).then((list) => setMessages(list || [])).catch((e) => props.onError(textOf(e)));
+    let stop = false;
+    const tick = () => api.Messages(id).then((list) => { if (!stop) setMessages(list || []); });
+    tick().catch((e) => { if (!stop) props.onError(textOf(e)); });
+    const timer = window.setInterval(() => { tick().catch(() => {}); }, CHAT_POLL_MS);
+    return () => { stop = true; window.clearInterval(timer); };
   }, [id]);
+
+  async function more() {
+    const res = await api.ListOrders(needle, "", CHAT_PAGE, dialogsRef.current.length);
+    const seen = new Set(dialogsRef.current.map((o) => o.id));
+    const extra = ((res.orders || []) as Order[]).filter((o) => !seen.has(o.id));
+    remember([...dialogsRef.current, ...extra]);
+    setMatched(res.matched || 0);
+  }
 
   return (
     <>
@@ -618,12 +741,18 @@ function ChatDesk(props: { orders: Order[]; selectedId: string; onSelect: (id: s
           <p className="lead">Переписка с клиентами о диагностике и ремонте.</p>
         </div>
       </div>
-      {props.orders.length === 0 ? <p className="empty">Заказов пока нет</p> : (
+      {!ready ? <p className="empty">Загружаю диалоги…</p> : dialogs.length === 0 && !order ? <p className="empty">Заказов пока нет</p> : (
         <div className="chat-desk">
           <section className="card dialogs">
-            <div className="card-title"><h2>Диалоги</h2> <span className="pill st-new">{dialogs.length}</span></div>
+            <div className="card-title"><h2>Диалоги</h2> <span className="pill st-new">{matched}</span></div>
             <input className="search" placeholder="Поиск по диалогам" value={find} onChange={(e) => setFind(e.target.value)} />
             <div className="dialog-list">
+              {pinned && !dialogs.some((o) => o.id === pinned.id) && (
+                <button className={pinned.id === id ? "dialog on" : "dialog"} onClick={() => props.onSelect(pinned.id)}>
+                  <strong>{pinned.clientName}</strong>
+                  <small>#{pinned.number} · {pinned.model}</small>
+                </button>
+              )}
               {dialogs.map((o) => (
                 <button key={o.id} className={o.id === id ? "dialog on" : "dialog"} onClick={() => props.onSelect(o.id)}>
                   <strong>{o.clientName}</strong>
@@ -631,6 +760,7 @@ function ChatDesk(props: { orders: Order[]; selectedId: string; onSelect: (id: s
                 </button>
               ))}
             </div>
+            {dialogs.length < matched && <button className="btn ghost" onClick={() => { void more().catch((e) => props.onError(textOf(e))); }}>Ещё</button>}
           </section>
           <section className="card thread">
             <div className="thread-head">

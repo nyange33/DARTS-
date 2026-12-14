@@ -27,8 +27,8 @@ func (a *App) AssetBase() string {
 	return "http://" + a.backend.Addr
 }
 
-func (a *App) ListOrders(query string) (store.ListResult, error) {
-	return a.backend.Store.List(context.Background(), query)
+func (a *App) ListOrders(query, status string, limit, offset int) (store.ListResult, error) {
+	return a.backend.Store.List(context.Background(), query, status, limit, offset)
 }
 
 func (a *App) CreateOrder(in store.CreateInput, filename, contentBase64 string) (store.Order, error) {

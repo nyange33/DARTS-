@@ -9,5 +9,9 @@ import (
 )
 
 func reportStartError(err error) {
-	log.Fatal(config.ConnectionErrorText(err, config.Load()))
+	reportError(config.ConnectionErrorText(err, config.Load()))
+}
+
+func reportError(text string) {
+	log.Fatal(text)
 }

@@ -8,8 +8,11 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/nyange33/darts/internal/color"
 	"github.com/nyange33/darts/internal/files"
@@ -39,6 +42,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/client/by-phone", s.byPhone)
 	mux.HandleFunc("POST /api/client/by-number", s.byNumber)
 	mux.HandleFunc("POST /api/client/logout", s.logout)
+	mux.HandleFunc("GET /api/client/orders", s.clientOrders)
 	mux.HandleFunc("GET /api/client/orders/{id}", s.clientGet)
 	mux.HandleFunc("POST /api/client/orders/{id}/confirm", s.confirm)
 	mux.HandleFunc("POST /api/client/orders/{id}/reject", s.reject)
@@ -185,6 +189,29 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *Server) clientOrders(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.readSession(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "войдите по телефону или номеру заказа"})
+		return
+	}
+	if sess.Phone != "" {
+		list, err := s.Store.OrdersByPhone(r.Context(), sess.Phone)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"orders": list})
+		return
+	}
+	o, err := s.Store.OrderByID(r.Context(), sess.OrderID, false)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"orders": []store.Order{o}})
+}
+
 func (s *Server) clientGet(w http.ResponseWriter, r *http.Request) {
 	if !s.allowClient(w, r) {
 		return
@@ -282,7 +309,10 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request, author stri
 }
 
 func (s *Server) list(w http.ResponseWriter, r *http.Request) {
-	res, err := s.Store.List(r.Context(), r.URL.Query().Get("q"))
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	offset, _ := strconv.Atoi(q.Get("offset"))
+	res, err := s.Store.List(r.Context(), q.Get("q"), q.Get("status"), limit, offset)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -514,11 +544,14 @@ func readJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 
 func writeErr(w http.ResponseWriter, err error) {
 	var input store.InputError
+	var pgErr *pgconn.PgError
 	switch {
 	case errors.As(err, &input):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": input.Error()})
 	case errors.Is(err, store.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "не найдено"})
+	case errors.As(err, &pgErr) && (pgErr.Code == "22P02" || pgErr.Code == "22003"):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "некорректный запрос"})
 	default:
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "ошибка сервера"})
 	}
