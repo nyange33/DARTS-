@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nyange33/darts/internal/config"
 	"github.com/nyange33/darts/internal/httpapi"
 	"github.com/nyange33/darts/internal/store"
 )
@@ -24,17 +25,17 @@ type App struct {
 }
 
 func Open() (*App, error) {
-	dataDir := getenv("DATA_DIR", "data")
-	if err := os.MkdirAll(filepath.Join(dataDir, "uploads"), 0o755); err != nil {
+	cfg := config.Load()
+	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "uploads"), 0o755); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	st, err := store.Open(ctx, getenv("DATABASE_URL", "postgres://darts:darts@127.0.0.1:5432/darts?sslmode=disable"))
+	st, err := store.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return nil, err
 	}
-	key, err := loadShopKey(ctx, st, dataDir)
+	key, err := loadShopKey(ctx, st, cfg.DataDir)
 	if err != nil {
 		st.Close()
 		return nil, err
@@ -42,19 +43,9 @@ func Open() (*App, error) {
 	return &App{
 		Store:   st,
 		ShopKey: key,
-		DataDir: dataDir,
-		Addr:    listenAddr(),
+		DataDir: cfg.DataDir,
+		Addr:    cfg.Addr,
 	}, nil
-}
-
-func listenAddr() string {
-	if addr := os.Getenv("ADDR"); addr != "" {
-		return addr
-	}
-	if port := os.Getenv("PORT"); port != "" {
-		return "0.0.0.0:" + port
-	}
-	return "127.0.0.1:8741"
 }
 
 func loadShopKey(ctx context.Context, st *store.Store, dataDir string) (string, error) {
@@ -113,11 +104,4 @@ func withSite(api http.Handler, site fs.FS) http.Handler {
 		}
 		fileServer.ServeHTTP(w, r)
 	})
-}
-
-func getenv(k, def string) string {
-	if v := os.Getenv(k); v != "" {
-		return v
-	}
-	return def
 }

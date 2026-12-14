@@ -2,15 +2,13 @@ package store
 
 import (
 	"context"
-	"os"
 	"testing"
+
+	"github.com/nyange33/darts/internal/config"
 )
 
 func TestOrderFlow(t *testing.T) {
-	url := os.Getenv("DATABASE_URL")
-	if url == "" {
-		url = "postgres://darts:darts@127.0.0.1:5432/darts?sslmode=disable"
-	}
+	url := config.Load().DatabaseURL
 	ctx := context.Background()
 	s, err := Open(ctx, url)
 	if err != nil {

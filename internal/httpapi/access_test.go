@@ -5,21 +5,17 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
+	"github.com/nyange33/darts/internal/config"
 	"github.com/nyange33/darts/internal/store"
 )
 
 func testServer(t *testing.T) (*store.Store, http.Handler) {
 	t.Helper()
 	resetAttempts()
-	url := os.Getenv("DATABASE_URL")
-	if url == "" {
-		url = "postgres://darts:darts@127.0.0.1:5432/darts?sslmode=disable"
-	}
-	st, err := store.Open(context.Background(), url)
+	st, err := store.Open(context.Background(), config.Load().DatabaseURL)
 	if err != nil {
 		if strings.Contains(err.Error(), "connect") {
 			t.Skip(err)

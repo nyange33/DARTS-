@@ -1,0 +1,148 @@
+package config
+
+import (
+	"bufio"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Config — подключение к базе и адрес, на котором открывается окно.
+// Значения берутся из config.env, переменные окружения их перекрывают.
+type Config struct {
+	User        string
+	Password    string
+	Name        string
+	Host        string
+	Port        string
+	Addr        string
+	DataDir     string
+	DatabaseURL string
+}
+
+func Load() Config {
+	cfg := Config{
+		User:     "darts",
+		Password: "123",
+		Name:     "darts",
+		Host:     "127.0.0.1",
+		Port:     "5432",
+		Addr:     "127.0.0.1:8741",
+		DataDir:  "data",
+	}
+	if path := find(); path != "" {
+		apply(parse(path), &cfg)
+	}
+	apply(environ(), &cfg)
+	if cfg.DatabaseURL == "" {
+		cfg.DatabaseURL = urlFor(cfg)
+	}
+	return cfg
+}
+
+func urlFor(cfg Config) string {
+	u := url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword(cfg.User, cfg.Password),
+		Host:     net.JoinHostPort(cfg.Host, cfg.Port),
+		Path:     "/" + cfg.Name,
+		RawQuery: "sslmode=disable",
+	}
+	return u.String()
+}
+
+func find() string {
+	if path := strings.TrimSpace(os.Getenv("DARTS_CONFIG")); path != "" {
+		return path
+	}
+	if exe, err := os.Executable(); err == nil {
+		path := filepath.Join(filepath.Dir(exe), "config.env")
+		if _, err := os.Stat(path); err == nil {
+			return path
+		}
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	for i := 0; i < 6; i++ {
+		path := filepath.Join(dir, "config.env")
+		if _, err := os.Stat(path); err == nil {
+			return path
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return ""
+}
+
+func parse(path string) map[string]string {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	out := map[string]string{}
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, val, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		out[strings.TrimSpace(key)] = unquote(strings.TrimSpace(val))
+	}
+	return out
+}
+
+func environ() map[string]string {
+	keys := []string{
+		"DATABASE_URL", "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB",
+		"DB_HOST", "DB_PORT", "ADDR", "PORT", "DATA_DIR",
+	}
+	out := map[string]string{}
+	for _, key := range keys {
+		if v, ok := os.LookupEnv(key); ok && strings.TrimSpace(v) != "" {
+			out[key] = v
+		}
+	}
+	return out
+}
+
+func apply(vals map[string]string, cfg *Config) {
+	set := func(key string, dest *string) {
+		if v, ok := vals[key]; ok {
+			*dest = v
+		}
+	}
+	set("DATABASE_URL", &cfg.DatabaseURL)
+	set("POSTGRES_USER", &cfg.User)
+	set("POSTGRES_PASSWORD", &cfg.Password)
+	set("POSTGRES_DB", &cfg.Name)
+	set("DB_HOST", &cfg.Host)
+	set("DB_PORT", &cfg.Port)
+	set("ADDR", &cfg.Addr)
+	set("DATA_DIR", &cfg.DataDir)
+	if cfg.Addr == "" || (vals["PORT"] != "" && vals["ADDR"] == "") {
+		if port := vals["PORT"]; port != "" {
+			cfg.Addr = "0.0.0.0:" + port
+		}
+	}
+}
+
+func unquote(v string) string {
+	if len(v) >= 2 {
+		if (v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'') {
+			return v[1 : len(v)-1]
+		}
+	}
+	return v
+}

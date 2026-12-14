@@ -1,17 +1,15 @@
 services:
   postgres:
     image: postgres:16
-    environment:
-      POSTGRES_USER: darts
-      POSTGRES_PASSWORD: darts
-      POSTGRES_DB: darts
+    env_file:
+      - config.env
     volumes:
       - potok-pg:/var/lib/postgresql/data
     ports:
       - "8748:8741"
       - "6080:6080"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U darts -d darts"]
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 2s
       timeout: 5s
       retries: 30
@@ -23,8 +21,9 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    env_file:
+      - config.env
     environment:
-      DATABASE_URL: postgres://darts:darts@127.0.0.1:5432/darts?sslmode=disable
       ADDR: 0.0.0.0:8741
       DATA_DIR: /data
       DISPLAY: ${DISPLAY:-:1}
@@ -33,6 +32,7 @@ services:
     network_mode: service:postgres
     volumes:
       - potok-data:/data
+      - ./config.env:/usr/local/bin/config.env:ro
       - /tmp/.X11-unix:/tmp/.X11-unix
       - ${XAUTHORITY:-/home/ubuntu/.Xauthority}:/root/.Xauthority:ro
 
