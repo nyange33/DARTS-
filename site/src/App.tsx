@@ -24,6 +24,7 @@ const PHONE_KEY = "potok-phone";
 async function send(path: string, body?: unknown, method = body ? "POST" : "GET") {
   const res = await fetch(path, {
     method,
+    credentials: "same-origin",
     headers: body ? { "Content-Type": "application/json" } : undefined,
     body: body ? JSON.stringify(body) : undefined,
   });
@@ -86,6 +87,7 @@ export default function App() {
   }
 
   function logout() {
+    void send("/api/client/logout", {});
     localStorage.removeItem(PHONE_KEY);
     setPhone("");
     setOrders(null);
@@ -221,7 +223,7 @@ function OrderPage(props: {
   async function refresh() {
     const [list, fresh] = await Promise.all([
       send(`/api/client/orders/${props.order.id}/messages`),
-      send("/api/client/by-number", { number: props.order.number }),
+      send(`/api/client/orders/${props.order.id}`),
     ]);
     setMessages(list || []);
     props.onChange(fresh);

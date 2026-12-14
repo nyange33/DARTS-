@@ -8,16 +8,20 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/nyange33/darts/internal/color"
 	"github.com/nyange33/darts/internal/files"
+	"github.com/nyange33/darts/internal/phone"
 	"github.com/nyange33/darts/internal/store"
 )
 
 type Server struct {
-	Store   *Store
-	ShopKey string
-	DataDir string
+	Store     *Store
+	ShopKey   string
+	DataDir   string
+	keyMu     sync.Mutex
+	macSecret []byte
 }
 
 type Store = store.Store
@@ -32,6 +36,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/public/images", s.publicImages)
 	mux.HandleFunc("POST /api/client/by-phone", s.byPhone)
 	mux.HandleFunc("POST /api/client/by-number", s.byNumber)
+	mux.HandleFunc("POST /api/client/logout", s.logout)
+	mux.HandleFunc("GET /api/client/orders/{id}", s.clientGet)
 	mux.HandleFunc("POST /api/client/orders/{id}/confirm", s.confirm)
 	mux.HandleFunc("POST /api/client/orders/{id}/reject", s.reject)
 	mux.HandleFunc("GET /api/client/orders/{id}/messages", s.clientMessages)
@@ -116,18 +122,22 @@ func (s *Server) publicImages(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) byPhone(w http.ResponseWriter, r *http.Request) {
+	if !s.allowAttempt(w, r, "phone") {
+		return
+	}
 	var body struct {
 		Phone string `json:"phone"`
 	}
 	if !readJSON(w, r, &body) {
 		return
 	}
-	list, err := s.Store.OrdersByPhone(r.Context(), body.Phone)
+	digits, err := phone.Normalize(body.Phone)
 	if err != nil {
-		if errors.As(err, &store.InputError{}) {
-			writeJSON(w, http.StatusOK, map[string]any{"orders": []store.Order{}, "error": "Заказов с этим телефоном нет"})
-			return
-		}
+		writeJSON(w, http.StatusOK, map[string]any{"orders": []store.Order{}, "error": "Заказов с этим телефоном нет"})
+		return
+	}
+	list, err := s.Store.OrdersByPhone(r.Context(), digits)
+	if err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -135,10 +145,17 @@ func (s *Server) byPhone(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"orders": []store.Order{}, "error": "Заказов с этим телефоном нет"})
 		return
 	}
+	if err := s.setClientSession(w, r, digits, ""); err != nil {
+		writeErr(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"orders": list})
 }
 
 func (s *Server) byNumber(w http.ResponseWriter, r *http.Request) {
+	if !s.allowAttempt(w, r, "number") {
+		return
+	}
 	var body struct {
 		Number string `json:"number"`
 	}
@@ -154,10 +171,34 @@ func (s *Server) byNumber(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if err := s.setClientSession(w, r, "", o.ID); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, o)
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	s.clearClientSession(w)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) clientGet(w http.ResponseWriter, r *http.Request) {
+	if !s.allowClient(w, r) {
+		return
+	}
+	o, err := s.Store.OrderByID(r.Context(), r.PathValue("id"), false)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, o)
 }
 
 func (s *Server) confirm(w http.ResponseWriter, r *http.Request) {
+	if !staffRequest(r) && !s.allowClient(w, r) {
+		return
+	}
 	o, err := s.Store.ConfirmPrice(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)
@@ -173,6 +214,9 @@ func (s *Server) confirm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) reject(w http.ResponseWriter, r *http.Request) {
+	if !s.allowClient(w, r) {
+		return
+	}
 	o, err := s.Store.Reject(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)
@@ -186,6 +230,9 @@ func (s *Server) reject(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) clientMessages(w http.ResponseWriter, r *http.Request) {
+	if !s.allowClient(w, r) {
+		return
+	}
 	s.messages(w, r, false)
 }
 
@@ -207,6 +254,9 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request, staff bool) {
 }
 
 func (s *Server) clientPostMessage(w http.ResponseWriter, r *http.Request) {
+	if !s.allowClient(w, r) {
+		return
+	}
 	s.postMessage(w, r, "client")
 }
 

@@ -112,9 +112,11 @@ CREATE TABLE IF NOT EXISTS settings (
     color text NOT NULL,
     address text NOT NULL DEFAULT '',
     logo_path text NOT NULL DEFAULT '',
-    shop_key text NOT NULL DEFAULT ''
+    shop_key text NOT NULL DEFAULT '',
+    session_secret text NOT NULL DEFAULT ''
 );
 ALTER TABLE settings ADD COLUMN IF NOT EXISTS shop_key text NOT NULL DEFAULT '';
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS session_secret text NOT NULL DEFAULT '';
 INSERT INTO settings (id, name, color, address) VALUES (1, 'Поток', '#2F6FED', '')
 ON CONFLICT (id) DO NOTHING;
 
@@ -558,6 +560,26 @@ func (s *Store) ShopKey(ctx context.Context) (string, error) {
 func (s *Store) SaveShopKey(ctx context.Context, key string) error {
 	_, err := s.pool.Exec(ctx, `UPDATE settings SET shop_key = $1 WHERE id = 1`, key)
 	return err
+}
+
+func (s *Store) SessionSecret(ctx context.Context) (string, error) {
+	var secret string
+	err := s.pool.QueryRow(ctx, `SELECT session_secret FROM settings WHERE id = 1`).Scan(&secret)
+	return strings.TrimSpace(secret), err
+}
+
+func (s *Store) SaveSessionSecret(ctx context.Context, secret string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE settings SET session_secret = $1 WHERE id = 1`, secret)
+	return err
+}
+
+func (s *Store) PhoneDigits(ctx context.Context, id string) (string, error) {
+	var digits string
+	err := s.pool.QueryRow(ctx, `SELECT phone_digits FROM orders WHERE id = $1`, id).Scan(&digits)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return digits, err
 }
 
 func (s *Store) SetLogo(ctx context.Context, path string) error {
