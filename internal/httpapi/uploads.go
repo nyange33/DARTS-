@@ -43,12 +43,24 @@ func (s *Server) serveUpload(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if !imageHeader(full, ext) {
+	// Lstat не смотрит промежуточные симлинки: uploads/lnk/leak.jpg,
+	// где lnk — ссылка на каталог снаружи, иначе выглядит как обычный файл.
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	resolved, err := filepath.EvalSymlinks(full)
+	if err != nil || !withinResolved(resolvedRoot, resolved) {
+		http.NotFound(w, r)
+		return
+	}
+	if !imageHeader(resolved, ext) {
 		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	http.ServeFile(w, r, full)
+	http.ServeFile(w, r, resolved)
 }
 
 func imageExt(name string) (string, bool) {
@@ -70,6 +82,16 @@ func withinDir(root, full string) bool {
 		return false
 	}
 	return !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// withinResolved сравнивает уже раскрытые EvalSymlinks пути.
+// Разделитель в конце не даёт принять соседний каталог с тем же началом имени.
+func withinResolved(root, full string) bool {
+	sep := string(filepath.Separator)
+	if !strings.HasSuffix(root, sep) {
+		root += sep
+	}
+	return strings.HasPrefix(full, root)
 }
 
 func imageHeader(path, ext string) bool {
