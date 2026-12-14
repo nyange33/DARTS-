@@ -22,10 +22,12 @@ FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates libgtk-3-0 libwebkit2gtk-4.1-0 libgl1 libegl1 \
+        xvfb x11vnc novnc websockify x11-utils \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /out/potok /usr/local/bin/potok
 COPY docker/entrypoint.sh /entrypoint.sh
+RUN sed -i 's/\r$//' /entrypoint.sh && chmod +x /entrypoint.sh
 ENV ADDR=0.0.0.0:8741
 ENV DATA_DIR=/data
 ENV GDK_BACKEND=x11
