@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/nyange33/darts/internal/phone"
@@ -40,6 +41,8 @@ type Order struct {
 	Status          string     `json:"status"`
 	Phrase          string     `json:"phrase,omitempty"`
 	PhotoURL        string     `json:"photoUrl,omitempty"`
+	AssignedTo      string     `json:"assignedTo,omitempty"`
+	AssigneeName    string     `json:"assigneeName,omitempty"`
 	CreatedAt       time.Time  `json:"createdAt"`
 	IssuedAt        *time.Time `json:"issuedAt,omitempty"`
 }
@@ -83,6 +86,7 @@ type CreateInput struct {
 	Fault           string `json:"fault"`
 	DiagnosisAmount int    `json:"diagnosisAmount"`
 	RepairAmount    int    `json:"repairAmount"`
+	AssignedTo      string `json:"assignedTo,omitempty"`
 }
 
 type Store struct {
@@ -105,6 +109,18 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 func (s *Store) Close() { s.pool.Close() }
 
 func (s *Store) migrate(ctx context.Context) error {
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		err = s.migrateLocked(ctx)
+		if !deadlock(err) {
+			return err
+		}
+		time.Sleep(time.Duration(attempt+1) * 40 * time.Millisecond)
+	}
+	return err
+}
+
+func (s *Store) migrateLocked(ctx context.Context) error {
 	// Два теста открывают базу сразу. CREATE TABLE одновременно ломает каталог Postgres.
 	conn, err := s.pool.Acquire(ctx)
 	if err != nil {
@@ -117,7 +133,7 @@ func (s *Store) migrate(ctx context.Context) error {
 	}
 	defer conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, migrateLock)
 
-	_, err = s.pool.Exec(ctx, `
+	_, err = conn.Exec(ctx, `
 CREATE TABLE IF NOT EXISTS settings (
     id int PRIMARY KEY CHECK (id = 1),
     name text NOT NULL,
@@ -152,9 +168,12 @@ CREATE TABLE IF NOT EXISTS orders (
     status text NOT NULL,
     photo_path text NOT NULL DEFAULT '',
     created_at timestamptz NOT NULL DEFAULT now(),
-    issued_at timestamptz
+    issued_at timestamptz,
+    assigned_to uuid
 );
 CREATE INDEX IF NOT EXISTS orders_phone_idx ON orders (phone_digits);
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS assigned_to uuid;
+CREATE INDEX IF NOT EXISTS orders_assigned_idx ON orders (assigned_to);
 
 CREATE TABLE IF NOT EXISTS messages (
     id uuid PRIMARY KEY,
@@ -185,12 +204,19 @@ CREATE TABLE IF NOT EXISTS site_images (
 CREATE TABLE IF NOT EXISTS users (
     id uuid PRIMARY KEY,
     role text NOT NULL,
+    login text NOT NULL DEFAULT '',
     name text NOT NULL DEFAULT '',
     password_hash text NOT NULL,
+    blocked boolean NOT NULL DEFAULT false,
     created_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT users_role_chk CHECK (role IN ('admin', 'worker'))
 );
+ALTER TABLE users ADD COLUMN IF NOT EXISTS login text NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS blocked boolean NOT NULL DEFAULT false;
 CREATE UNIQUE INDEX IF NOT EXISTS users_one_admin ON users (role) WHERE role = 'admin';
+CREATE UNIQUE INDEX IF NOT EXISTS users_login_lower ON users (lower(login)) WHERE login <> '';
+UPDATE users SET login = 'admin' WHERE role = 'admin' AND login = '';
+UPDATE users SET name = 'Администратор' WHERE role = 'admin' AND name = '';
 
 CREATE TABLE IF NOT EXISTS sessions (
     id uuid PRIMARY KEY,
@@ -201,6 +227,15 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions (user_id);
 CREATE INDEX IF NOT EXISTS sessions_expires_idx ON sessions (expires_at);
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'orders_assigned_fk') THEN
+        ALTER TABLE orders
+            ADD CONSTRAINT orders_assigned_fk
+            FOREIGN KEY (assigned_to) REFERENCES users (id) ON DELETE SET NULL;
+    END IF;
+END $$;
 `)
 	if err != nil {
 		return err
@@ -208,7 +243,10 @@ CREATE INDEX IF NOT EXISTS sessions_expires_idx ON sessions (expires_at);
 	if err := s.migrateShopName(ctx); err != nil {
 		return err
 	}
-	return s.keepNewestCover(ctx)
+	if err := s.keepNewestCover(ctx); err != nil {
+		return err
+	}
+	return s.AssignOrphanOrders(ctx)
 }
 
 // migrateShopName один раз переименовывает старое имя «Поток» в «DARTS».
@@ -259,15 +297,23 @@ func (s *Store) CreateOrder(ctx context.Context, in CreateInput) (Order, error) 
 	if err := checkAmounts(in.DiagnosisAmount, in.RepairAmount); err != nil {
 		return Order{}, err
 	}
+	assignee, err := s.resolveAssignee(ctx, in.AssignedTo)
+	if err != nil {
+		return Order{}, err
+	}
 	number, err := s.freeNumber(ctx)
 	if err != nil {
 		return Order{}, err
 	}
 	id := uuid.NewString()
+	var assigned any
+	if assignee != "" {
+		assigned = assignee
+	}
 	_, err = s.pool.Exec(ctx, `
-INSERT INTO orders (id, public_number, client_name, phone_digits, model, serial_number, kit, fault, diagnosis_amount, repair_amount, status)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-		id, number, name, digits, model, strings.TrimSpace(in.SerialNumber), strings.TrimSpace(in.Kit), fault, in.DiagnosisAmount, in.RepairAmount, status.Accepted)
+INSERT INTO orders (id, public_number, client_name, phone_digits, model, serial_number, kit, fault, diagnosis_amount, repair_amount, status, assigned_to)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+		id, number, name, digits, model, strings.TrimSpace(in.SerialNumber), strings.TrimSpace(in.Kit), fault, in.DiagnosisAmount, in.RepairAmount, status.Accepted, assigned)
 	if err != nil {
 		return Order{}, err
 	}
@@ -337,21 +383,22 @@ type ListResult struct {
 	Matched int     `json:"matched"`
 }
 
-func (s *Store) List(ctx context.Context, query, statusFilter string, limit, offset int) (ListResult, error) {
+func (s *Store) List(ctx context.Context, query, statusFilter, assignee string, limit, offset int) (ListResult, error) {
 	q := strings.TrimSpace(query)
 	st := strings.TrimSpace(statusFilter)
+	who := strings.TrimSpace(assignee)
 	rawDigits := digitsOnly(q)
 	phoneDigits := phoneSearchDigits(q)
 	limit, offset = clampPage(limit, offset)
 	var matched int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM orders WHERE `+listFilter, q, rawDigits, phoneDigits, st).Scan(&matched); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM orders WHERE `+listFilter, q, rawDigits, phoneDigits, st, who).Scan(&matched); err != nil {
 		return ListResult{}, err
 	}
 	rows, err := s.pool.Query(ctx, `
 SELECT `+orderCols+` FROM orders
 WHERE `+listFilter+`
 ORDER BY created_at DESC
-LIMIT $5 OFFSET $6`, q, rawDigits, phoneDigits, st, limit, offset)
+LIMIT $6 OFFSET $7`, q, rawDigits, phoneDigits, st, who, limit, offset)
 	if err != nil {
 		return ListResult{}, err
 	}
@@ -366,14 +413,15 @@ SELECT count(*),
        count(*) FILTER (WHERE status IN ('Диагностика','В ремонте')),
        count(*) FILTER (WHERE status = 'Готов'),
        count(*) FILTER (WHERE status = 'Выдан')
-FROM orders`).Scan(&c.Total, &c.InWork, &c.Ready, &c.Issued)
+FROM orders
+WHERE ($1 = '' OR assigned_to::text = $1)`, who).Scan(&c.Total, &c.InWork, &c.Ready, &c.Issued)
 	if err != nil {
 		return ListResult{}, err
 	}
 	return ListResult{Orders: list, Counts: c, Matched: matched}, nil
 }
 
-const orderCols = `id::text, public_number, client_name, phone_digits, model, serial_number, kit, fault, diagnosis_amount, repair_amount, price_confirmed, status, photo_path, created_at, issued_at`
+const orderCols = `id::text, public_number, client_name, phone_digits, model, serial_number, kit, fault, diagnosis_amount, repair_amount, price_confirmed, status, photo_path, created_at, issued_at, COALESCE(assigned_to::text, ''), COALESCE((SELECT CASE WHEN name <> '' THEN name ELSE login END FROM users WHERE users.id = orders.assigned_to), '')`
 
 func (s *Store) one(ctx context.Context, sql string, staff bool, arg any) (Order, error) {
 	row := s.pool.QueryRow(ctx, sql, arg)
@@ -388,9 +436,9 @@ type scanner interface{ Scan(dest ...any) error }
 
 func scanOrder(row scanner, staff bool) (Order, error) {
 	var o Order
-	var digits, photo string
+	var digits, photo, assigned, assigneeName string
 	var issued *time.Time
-	err := row.Scan(&o.ID, &o.Number, &o.ClientName, &digits, &o.Model, &o.SerialNumber, &o.Kit, &o.Fault, &o.DiagnosisAmount, &o.RepairAmount, &o.PriceConfirmed, &o.Status, &photo, &o.CreatedAt, &issued)
+	err := row.Scan(&o.ID, &o.Number, &o.ClientName, &digits, &o.Model, &o.SerialNumber, &o.Kit, &o.Fault, &o.DiagnosisAmount, &o.RepairAmount, &o.PriceConfirmed, &o.Status, &photo, &o.CreatedAt, &issued, &assigned, &assigneeName)
 	if err != nil {
 		return Order{}, err
 	}
@@ -414,6 +462,8 @@ func scanOrder(row scanner, staff bool) (Order, error) {
 	}
 	if staff {
 		o.Phone = phone.Display(digits)
+		o.AssignedTo = assigned
+		o.AssigneeName = assigneeName
 	} else {
 		o.SerialNumber = ""
 		o.Kit = ""
@@ -707,6 +757,74 @@ func (s *Store) SetLogo(ctx context.Context, path string) error {
 	return err
 }
 
+func (s *Store) resolveAssignee(ctx context.Context, raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		id, err := s.FirstAdminID(ctx)
+		if errors.Is(err, ErrNotFound) {
+			return "", nil
+		}
+		return id, err
+	}
+	if err := checkID(raw); err != nil {
+		return "", err
+	}
+	var exists bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)`, raw).Scan(&exists); err != nil {
+		return "", err
+	}
+	if !exists {
+		return "", InputError{Msg: "сотрудник не найден"}
+	}
+	return raw, nil
+}
+
+func (s *Store) AssignOrder(ctx context.Context, orderID, userID string) (Order, error) {
+	if err := checkID(orderID); err != nil {
+		return Order{}, err
+	}
+	userID, err := s.resolveAssignee(ctx, userID)
+	if err != nil {
+		return Order{}, err
+	}
+	if userID == "" {
+		return Order{}, InputError{Msg: "сотрудник не найден"}
+	}
+	tag, err := s.pool.Exec(ctx, `UPDATE orders SET assigned_to = $1 WHERE id = $2`, userID, orderID)
+	if err != nil {
+		return Order{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		return Order{}, ErrNotFound
+	}
+	return s.OrderByID(ctx, orderID, true)
+}
+
+func (s *Store) DeleteOrder(ctx context.Context, id string) error {
+	if err := checkID(id); err != nil {
+		return err
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM orders WHERE id = $1)`, id).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return ErrNotFound
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM messages WHERE order_id = $1`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM orders WHERE id = $1`, id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func (s *Store) SetPhoto(ctx context.Context, id, path string) error {
 	if err := checkID(id); err != nil {
 		return err
@@ -843,7 +961,13 @@ const listFilter = `
 ($1 = '' OR client_name ILIKE '%' || $1 || '%' OR model ILIKE '%' || $1 || '%'
    OR ($2 <> '' AND public_number = $2)
    OR ($3 <> '' AND phone_digits LIKE '%' || $3 || '%'))
-AND ($4 = '' OR status = $4)`
+AND ($4 = '' OR status = $4)
+AND ($5 = '' OR assigned_to::text = $5)`
+
+func deadlock(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "40P01"
+}
 
 func checkAmounts(diagnosis, repair int) error {
 	if diagnosis < 0 || repair < 0 {

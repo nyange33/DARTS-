@@ -114,24 +114,40 @@ func shopDo(h http.Handler, method, path, body string) *httptest.ResponseRecorde
 	return rec
 }
 
+func asAdmin(t *testing.T, st *store.Store, h http.Handler) *http.Cookie {
+	t.Helper()
+	lockAuth(t, st)
+	rec := do(h, http.MethodPost, "/api/admin/setup", `{"password":"correct-horse"}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("setup: %d %s", rec.Code, rec.Body.String())
+	}
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("cookie: %+v", cookies)
+	}
+	return cookies[0]
+}
+
 func TestInvalidOrderID(t *testing.T) {
-	_, h := testServer(t)
-	bad := shopDo(h, http.MethodGet, "/api/shop/orders/not-a-uuid", "")
+	st, h := testServer(t)
+	cookie := asAdmin(t, st, h)
+	bad := do(h, http.MethodGet, "/api/shop/orders/not-a-uuid", "", cookie)
 	if bad.Code != http.StatusBadRequest {
 		t.Fatalf("bad uuid: %d %s", bad.Code, bad.Body.String())
 	}
-	missing := shopDo(h, http.MethodGet, "/api/shop/orders/00000000-0000-0000-0000-000000000000", "")
+	missing := do(h, http.MethodGet, "/api/shop/orders/00000000-0000-0000-0000-000000000000", "", cookie)
 	if missing.Code != http.StatusNotFound {
 		t.Fatalf("missing uuid: %d %s", missing.Code, missing.Body.String())
 	}
 }
 
 func TestHugeAmountIsBadRequest(t *testing.T) {
-	_, h := testServer(t)
-	rec := shopDo(h, http.MethodPost, "/api/shop/orders", `{
+	st, h := testServer(t)
+	cookie := asAdmin(t, st, h)
+	rec := do(h, http.MethodPost, "/api/shop/orders", `{
 		"clientName":"Анна","phone":"+7 900 111-22-33","model":"X","fault":"не включается",
 		"diagnosisAmount":3000000000,"repairAmount":1
-	}`)
+	}`, cookie)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "сумма") {
 		t.Fatalf("huge amount: %d %s", rec.Code, rec.Body.String())
 	}

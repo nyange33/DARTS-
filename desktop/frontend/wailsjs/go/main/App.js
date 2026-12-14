@@ -3,13 +3,15 @@ export function ServerURL() { return window['go']['main']['App']['ServerURL']();
 export function AdminStatus() { return window['go']['main']['App']['AdminStatus'](); }
 export function AdminSetup(password) { return window['go']['main']['App']['AdminSetup'](password); }
 export function AdminLogin(password) { return window['go']['main']['App']['AdminLogin'](password); }
+export function Login(login, password) { return window['go']['main']['App']['Login'](login, password); }
 export function AdminLogout() { return window['go']['main']['App']['AdminLogout'](); }
-export function ListOrders(query, status, limit, offset) { return window['go']['main']['App']['ListOrders'](query, status, limit, offset); }
+export function ListOrders(query, status, assignee, limit, offset) { return window['go']['main']['App']['ListOrders'](query, status, assignee, limit, offset); }
 export function CreateOrder(input, filename, contentBase64) { return window['go']['main']['App']['CreateOrder'](input, filename, contentBase64); }
 export function GetOrder(id) { return window['go']['main']['App']['GetOrder'](id); }
 export function SetStatus(id, status) { return window['go']['main']['App']['SetStatus'](id, status); }
 export function SetPrice(id, diagnosis, repair) { return window['go']['main']['App']['SetPrice'](id, diagnosis, repair); }
 export function ConfirmInPerson(id) { return window['go']['main']['App']['ConfirmInPerson'](id); }
+export function AssignOrder(id, userId) { return window['go']['main']['App']['AssignOrder'](id, userId); }
 export function Messages(id) { return window['go']['main']['App']['Messages'](id); }
 export function PostMessage(id, body) { return window['go']['main']['App']['PostMessage'](id, body); }
 export function Settings() { return window['go']['main']['App']['Settings'](); }
@@ -23,3 +25,8 @@ export function UploadLogo(filename, contentBase64) { return window['go']['main'
 export function ResetLogo() { return window['go']['main']['App']['ResetLogo'](); }
 export function UploadSiteImage(kind, label, filename, contentBase64) { return window['go']['main']['App']['UploadSiteImage'](kind, label, filename, contentBase64); }
 export function DeleteImage(id) { return window['go']['main']['App']['DeleteImage'](id); }
+export function Workers() { return window['go']['main']['App']['Workers'](); }
+export function CreateWorker(login, name, password) { return window['go']['main']['App']['CreateWorker'](login, name, password); }
+export function UpdateWorker(id, login, name, blocked) { return window['go']['main']['App']['UpdateWorker'](id, login, name, blocked); }
+export function ResetWorkerPassword(id, password) { return window['go']['main']['App']['ResetWorkerPassword'](id, password); }
+export function DeleteWorker(id) { return window['go']['main']['App']['DeleteWorker'](id); }

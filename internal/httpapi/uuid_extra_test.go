@@ -9,7 +9,8 @@ import (
 )
 
 func TestShopOrderUUIDEdgeCases(t *testing.T) {
-	_, h := testServer(t)
+	st, h := testServer(t)
+	cookie := asAdmin(t, st, h)
 
 	invalidIDs := []string{
 		"not-a-uuid",
@@ -40,7 +41,7 @@ func TestShopOrderUUIDEdgeCases(t *testing.T) {
 			for _, invalidID := range invalidIDs {
 				t.Run("InvalidID_"+invalidID, func(t *testing.T) {
 					p := fmt.Sprintf(ep.pathTpl, invalidID)
-					res := shopDo(h, ep.method, p, ep.body)
+					res := do(h, ep.method, p, ep.body, cookie)
 					if res.Code != http.StatusBadRequest {
 						t.Errorf("expected status 400 for invalid ID %q on %s %s, got %d: %s",
 							invalidID, ep.method, p, res.Code, res.Body.String())
@@ -51,7 +52,7 @@ func TestShopOrderUUIDEdgeCases(t *testing.T) {
 			for _, missingID := range missingIDs {
 				t.Run("MissingID_"+missingID, func(t *testing.T) {
 					p := fmt.Sprintf(ep.pathTpl, missingID)
-					res := shopDo(h, ep.method, p, ep.body)
+					res := do(h, ep.method, p, ep.body, cookie)
 					if res.Code != http.StatusNotFound {
 						t.Errorf("expected status 404 for missing ID %q on %s %s, got %d: %s",
 							missingID, ep.method, p, res.Code, res.Body.String())

@@ -32,7 +32,7 @@ func TestOrderFlow(t *testing.T) {
 	if a.Status != "Принят" || a.Total != 4900 || len(a.Number) != 6 {
 		t.Fatalf("created %+v", a)
 	}
-	byNumber, err := s.List(ctx, "#"+a.Number, "", 10, 0)
+	byNumber, err := s.List(ctx, "#"+a.Number, "", "", 10, 0)
 	if err != nil || !hasOrder(byNumber.Orders, a.ID) {
 		t.Fatal("order number search", err, byNumber.Matched)
 	}

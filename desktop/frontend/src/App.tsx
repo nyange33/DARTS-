@@ -16,8 +16,13 @@ type Order = {
   priceConfirmed: boolean;
   status: string;
   photoUrl?: string;
+  assignedTo?: string;
+  assigneeName?: string;
   createdAt: string;
 };
+
+type Staff = { needsSetup: boolean; loggedIn: boolean; role: string; login: string; name: string; id: string };
+type Worker = { id: string; login: string; name: string; role: string; blocked: boolean };
 
 type Message = { id: string; author: string; body: string; createdAt: string };
 type Settings = { name: string; color: string; address: string; logoUrl?: string };
@@ -126,20 +131,24 @@ export default function App() {
   const [chatId, setChatId] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
-  const listReq = useRef({ q: "", status: "", limit: PAGE, offset: 0 });
+  const [session, setSession] = useState<Staff | null>(null);
+  const [booting, setBooting] = useState(true);
+  const [assignee, setAssignee] = useState("");
+  const [workers, setWorkers] = useState<Worker[]>([]);
+  const listReq = useRef({ q: "", status: "", assignee: "", limit: PAGE, offset: 0 });
   const listGen = useRef(0);
 
   useEffect(() => {
     document.documentElement.style.setProperty("--accent", settings.color || "#2F6FED");
   }, [settings.color]);
 
-  async function load(q: string, status: string, limit: number, offset: number, silent = false) {
+  async function load(q: string, status: string, who: string, limit: number, offset: number, silent = false) {
     const gen = ++listGen.current;
-    listReq.current = { q, status, limit, offset };
+    listReq.current = { q, status, assignee: who, limit, offset };
     if (!silent) setError("");
     try {
       const [list, st, origin] = await Promise.all([
-        api.ListOrders(q, status, limit, offset),
+        api.ListOrders(q, status, who, limit, offset),
         api.Settings(),
         api.AssetBase(),
       ]);
@@ -160,12 +169,31 @@ export default function App() {
   loadRef.current = load;
 
   useEffect(() => {
+    api.AdminStatus()
+      .then((st) => setSession(st))
+      .catch((e) => {
+        setError(textOf(e));
+        setSession({ needsSetup: false, loggedIn: false, role: "", login: "", name: "", id: "" });
+      })
+      .finally(() => setBooting(false));
+  }, []);
+
+  useEffect(() => {
+    if (session?.role !== "admin") {
+      setWorkers([]);
+      return;
+    }
+    api.Workers().then((list) => setWorkers(list || [])).catch((e) => setError(textOf(e)));
+  }, [session?.role, session?.id]);
+
+  useEffect(() => {
+    if (!session?.loggedIn) return;
     const timer = window.setInterval(() => {
       const c = listReq.current;
-      void loadRef.current(c.q, c.status, c.limit, c.offset, true);
+      void loadRef.current(c.q, c.status, c.assignee, c.limit, c.offset, true);
     }, LIST_POLL_MS);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [session?.loggedIn]);
 
   function go(next: Tab) {
     setTab(next);
@@ -178,8 +206,27 @@ export default function App() {
     setTab("chat");
   }
 
+  if (booting || !session) return <p className="empty">Загрузка…</p>;
+  if (!session.loggedIn) return <Gate session={session} notice={error} onIn={setSession} />;
+
+  const isAdmin = session.role === "admin";
+
   return (
-    <Shell tab={tab} settings={settings} base={base} crumbs={crumbs(tab, selected)} onTab={go}>
+    <Shell
+      tab={tab}
+      settings={settings}
+      base={base}
+      crumbs={crumbs(tab, selected)}
+      role={session.role}
+      userLabel={session.name || session.login || "Сотрудник"}
+      onLogout={async () => {
+        await api.AdminLogout();
+        setSession({ ...session, loggedIn: false, role: "", login: "", name: "", id: "" });
+        setTab("orders");
+        setSelected(null);
+      }}
+      onTab={go}
+    >
       {error && <p className="error">{error}</p>}
       {tab === "orders" && !selected && (
         <Orders
@@ -189,7 +236,12 @@ export default function App() {
           counts={counts}
           query={query}
           onQuery={setQuery}
-          onLoad={(status, limit, offset) => { void load(query, status, limit, offset); }}
+          assignee={assignee}
+          workers={workers}
+          admin={isAdmin}
+          selfId={session.id}
+          onAssignee={(id) => { setAssignee(id); }}
+          onLoad={(status, limit, offset) => { void load(query, status, assignee, limit, offset); }}
           onOpen={setSelected}
           onCreate={() => go("new")}
         />
@@ -203,15 +255,18 @@ export default function App() {
           onChange={(order) => {
             setSelected(order);
             const c = listReq.current;
-            void load(c.q, c.status, c.limit, c.offset);
+            void load(c.q, c.status, c.assignee, c.limit, c.offset);
           }}
           onChat={() => openChat(selected)}
           onError={setError}
+          admin={isAdmin}
+          workers={workers}
+          selfId={session.id}
         />
       )}
-      {tab === "new" && <Create onBack={() => go("orders")} onCreated={(order) => { setSelected(order); setTab("orders"); const c = listReq.current; void load(c.q, c.status, c.limit, c.offset); }} onError={setError} />}
+      {tab === "new" && <Create admin={isAdmin} workers={workers} selfId={session.id} onBack={() => go("orders")} onCreated={(order) => { setSelected(order); setTab("orders"); const c = listReq.current; void load(c.q, c.status, c.assignee, c.limit, c.offset); }} onError={setError} />}
       {tab === "chat" && <ChatDesk selectedId={chatId} onSelect={setChatId} onError={setError} />}
-      {tab === "settings" && <SettingsScreen settings={settings} base={base} onSaved={setSettings} onError={setError} />}
+      {tab === "settings" && isAdmin && <SettingsScreen settings={settings} base={base} workers={workers} onWorkers={setWorkers} onSaved={setSettings} onError={setError} onLogout={async () => { await api.AdminLogout(); setSession({ ...session, loggedIn: false, role: "", login: "", name: "", id: "" }); }} />}
     </Shell>
   );
 }
@@ -226,6 +281,9 @@ function Shell(props: {
   settings: Settings;
   base: string;
   crumbs: string[];
+  role: string;
+  userLabel: string;
+  onLogout: () => Promise<void>;
   onTab: (tab: Tab) => void;
   children: ReactNode;
 }) {
@@ -235,6 +293,7 @@ function Shell(props: {
     { id: "new", label: "Добавление заказа", icon: <Plus /> },
     { id: "settings", label: "Настройки", icon: <Gear /> },
   ];
+  const nav = props.role === "admin" ? items : items.filter((item) => item.id !== "settings");
   return (
     <div className="app">
       <aside className="side">
@@ -249,7 +308,7 @@ function Shell(props: {
         </div>
         <div className="nav-label">РАБОЧЕЕ ПРОСТРАНСТВО</div>
         <nav className="nav">
-          {items.map((item) => (
+          {nav.map((item) => (
             <button key={item.id} className={props.tab === item.id ? "active" : ""} onClick={() => props.onTab(item.id)}>
               {item.icon}
               {item.label}
@@ -260,8 +319,8 @@ function Shell(props: {
         <div className="who">
           <div className="who-mark"><Users /></div>
           <div>
-            <strong>Сервисная команда</strong>
-            <small>Приёмка и ремонт</small>
+            <strong>{props.userLabel}</strong>
+            <small>{props.role === "admin" ? "Администратор" : "Работник"}</small>
           </div>
         </div>
       </aside>
@@ -273,7 +332,11 @@ function Shell(props: {
               <span key={part}>› <b>{part}</b></span>
             ))}
           </div>
-          <div className="today"><Calendar /> {todayLabel()}</div>
+          <div className="today">
+            <span>{props.userLabel}</span>
+            <Calendar /> {todayLabel()}
+            <button className="btn ghost" type="button" onClick={() => { void props.onLogout(); }}>Выйти</button>
+          </div>
         </header>
         <div className="content">{props.children}</div>
       </section>
@@ -287,6 +350,11 @@ function Orders(props: {
   matched: number;
   counts: { total: number; inWork: number; ready: number; issued: number };
   query: string;
+  assignee: string;
+  workers: Worker[];
+  admin: boolean;
+  selfId: string;
+  onAssignee: (id: string) => void;
   onQuery: (q: string) => void;
   onLoad: (status: string, limit: number, offset: number) => void;
   onOpen: (o: Order) => void;
@@ -305,7 +373,7 @@ function Orders(props: {
 
   useEffect(() => {
     props.onLoad(status, pageSize, (page - 1) * pageSize);
-  }, [props.query, status, page, view]);
+  }, [props.query, props.assignee, status, page, view]);
 
   useEffect(() => {
     if (!props.loading && props.orders.length === 0 && page > 1) setPage(1);
@@ -343,6 +411,13 @@ function Orders(props: {
           <button className={view === "history" ? "on" : ""} onClick={() => { setPage(1); setView("history"); }}>История по дням</button>
         </div>
         <input className="search" placeholder="Поиск по заказам" value={props.query} onChange={(e) => { setPage(1); props.onQuery(e.target.value); }} />
+        {props.admin && (
+          <select className="search" style={{ flex: "0 0 200px" }} value={props.assignee} onChange={(e) => { setPage(1); props.onAssignee(e.target.value); }}>
+            <option value="">Все сотрудники</option>
+            <option value={props.selfId}>Администратор</option>
+            {props.workers.map((w) => <option key={w.id} value={w.id}>{w.name || w.login}</option>)}
+          </select>
+        )}
         <div className="filters">
           <button className="btn ghost" onClick={() => setFilters((v) => !v)}>Фильтры</button>
           {filters && (
@@ -413,7 +488,7 @@ function OrderRow(props: { order: Order; when: string; onOpen: (o: Order) => voi
   return (
     <tr onClick={() => props.onOpen(props.order)}>
       <td className="num">#{props.order.number}</td>
-      <td>{props.order.clientName}</td>
+      <td>{props.order.clientName}{props.order.assigneeName ? <small style={{ display: "block", color: "#667085" }}>{props.order.assigneeName}</small> : null}</td>
       <td>{props.order.model}</td>
       <td>{props.when}</td>
       <td><span className={`pill ${statusClass(props.order.status)}`}>{props.order.status}</span></td>
@@ -432,8 +507,9 @@ function Stat(props: { tone: string; color: string; icon: ReactNode; label: stri
   );
 }
 
-function Create(props: { onBack: () => void; onCreated: (o: Order) => void; onError: (s: string) => void }) {
+function Create(props: { admin: boolean; workers: Worker[]; selfId: string; onBack: () => void; onCreated: (o: Order) => void; onError: (s: string) => void }) {
   const [form, setForm] = useState({ clientName: "", phone: "", model: "", serialNumber: "", kit: KITS[0], fault: "", diagnosisAmount: "900", repairAmount: "0" });
+  const [assignedTo, setAssignedTo] = useState(props.selfId);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState("");
   const [busy, setBusy] = useState(false);
@@ -464,6 +540,7 @@ function Create(props: { onBack: () => void; onCreated: (o: Order) => void; onEr
         fault: form.fault,
         diagnosisAmount: parseAmount(form.diagnosisAmount),
         repairAmount: parseAmount(form.repairAmount),
+        assignedTo: props.admin ? assignedTo : "",
       }, filename, content);
       props.onCreated(order);
     } catch (err) {
@@ -528,6 +605,14 @@ function Create(props: { onBack: () => void; onCreated: (o: Order) => void; onEr
             <label className="estimate">Диагностика<input type="number" min={0} value={form.diagnosisAmount} onChange={(e) => set("diagnosisAmount", e.target.value)} /></label>
             <label className="estimate">Ремонт (оценка)<input type="number" min={0} value={form.repairAmount} onChange={(e) => set("repairAmount", e.target.value)} /></label>
             <div className="estimate total"><span>Ориентир</span><strong>{money(Number.isFinite(total) ? total : 0)}</strong></div>
+            {props.admin && (
+              <label className="field">Назначить
+                <select value={assignedTo} onChange={(e) => setAssignedTo(e.target.value)}>
+                  <option value={props.selfId}>Администратор</option>
+                  {props.workers.map((w) => <option key={w.id} value={w.id}>{w.name || w.login}</option>)}
+                </select>
+              </label>
+            )}
             <button className="btn" style={{ width: "100%", justifyContent: "center" }} disabled={busy}>{busy ? "Сохраняю…" : "+ Создать заказ"}</button>
           </section>
           <section className="card note">
@@ -548,6 +633,9 @@ function Card(props: {
   onChange: (o: Order) => void;
   onChat: () => void;
   onError: (s: string) => void;
+  admin: boolean;
+  workers: Worker[];
+  selfId: string;
 }) {
   const [diag, setDiag] = useState(String(props.order.diagnosisAmount));
   const [repair, setRepair] = useState(String(props.order.repairAmount));
@@ -609,8 +697,24 @@ function Card(props: {
           <h1>#{props.order.number}</h1>
           <strong>{props.order.clientName}</strong>
           <em>{props.order.model}</em>
+          {props.order.assigneeName && <em>{props.order.assigneeName}</em>}
         </div>
       </div>
+      {props.admin && (
+        <form key={props.order.assignedTo || props.order.id} className="row" style={{ margin: "8px 0 12px" }} onSubmit={async (e) => {
+          e.preventDefault();
+          const data = new FormData(e.currentTarget);
+          const userId = String(data.get("userId") || "");
+          if (!userId) return;
+          await run(() => api.AssignOrder(props.order.id, userId));
+        }}>
+          <select name="userId" defaultValue={props.order.assignedTo || props.selfId}>
+            <option value={props.selfId}>Администратор</option>
+            {props.workers.map((w) => <option key={w.id} value={w.id}>{w.name || w.login}</option>)}
+          </select>
+          <button className="btn ghost">Переназначить</button>
+        </form>
+      )}
       <button className="link" onClick={props.onBack}>← К списку заказов</button>
       <div className="steps">
         {FLOW.map((st) => (
@@ -701,7 +805,7 @@ function ChatDesk(props: { selectedId: string; onSelect: (id: string) => void; o
       try {
         const jobs = [];
         for (let offset = 0; offset < count; offset += CHAT_FETCH) {
-          jobs.push(api.ListOrders(needle, "", Math.min(CHAT_FETCH, count - offset), offset));
+          jobs.push(api.ListOrders(needle, "", "", Math.min(CHAT_FETCH, count - offset), offset));
         }
         const results = await Promise.all(jobs);
         if (stop || gen !== chatGen.current) return;
@@ -764,7 +868,7 @@ function ChatDesk(props: { selectedId: string; onSelect: (id: string) => void; o
   async function more() {
     const q = needleRef.current;
     const offset = dialogsRef.current.length;
-    const res = await api.ListOrders(q, "", CHAT_PAGE, offset);
+    const res = await api.ListOrders(q, "", "", CHAT_PAGE, offset);
     if (q !== needleRef.current) return;
     chatGen.current += 1;
     const seen = new Set(dialogsRef.current.map((o) => o.id));
@@ -846,67 +950,16 @@ function ChatDesk(props: { selectedId: string; onSelect: (id: string) => void; o
   );
 }
 
-type AdminState = { needsSetup: boolean; loggedIn: boolean };
-
-function SettingsScreen(props: { settings: Settings; base: string; onSaved: (s: Settings) => void; onError: (s: string) => void }) {
-  const [auth, setAuth] = useState<AdminState | null>(null);
+function SettingsScreen(props: { settings: Settings; base: string; workers: Worker[]; onWorkers: (list: Worker[]) => void; onSaved: (s: Settings) => void; onError: (s: string) => void; onLogout: () => Promise<void> }) {
   const [serverURL, setServerURL] = useState("");
-  const [password, setPassword] = useState("");
-  const [again, setAgain] = useState("");
-  const [localError, setLocalError] = useState("");
-
   useEffect(() => {
-    Promise.all([api.AdminStatus(), api.ServerURL()])
-      .then(([st, url]) => { setAuth(st); setServerURL(url); })
-      .catch((e) => props.onError(textOf(e)));
+    api.ServerURL().then(setServerURL).catch((e) => props.onError(textOf(e)));
   }, []);
-
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    setLocalError("");
-    try {
-      if (auth?.needsSetup) {
-        if (password !== again) {
-          setLocalError("пароли не совпадают");
-          return;
-        }
-        await api.AdminSetup(password);
-      } else {
-        await api.AdminLogin(password);
-      }
-      setPassword("");
-      setAgain("");
-      setAuth(await api.AdminStatus());
-    } catch (err) {
-      setLocalError(textOf(err));
-    }
-  }
-
-  if (!auth) return <p className="lead">Загрузка…</p>;
-  if (auth.needsSetup || !auth.loggedIn) {
-    return (
-      <>
-        <div className="page-head">
-          <div>
-            <h1>{auth.needsSetup ? "Пароль администратора" : "Вход администратора"}</h1>
-            <p className="lead">{auth.needsSetup ? "Пароля ещё нет. Задайте его, чтобы открыть настройки." : "Настройки мастерской закрыты паролем."}</p>
-            {serverURL && <p className="lead">Сервер: {serverURL}</p>}
-          </div>
-        </div>
-        <form className="card stack" onSubmit={submit} style={{ maxWidth: 420 }}>
-          <label className="field">Пароль<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={auth.needsSetup ? "new-password" : "current-password"} required /></label>
-          {auth.needsSetup && <label className="field">Ещё раз<input type="password" value={again} onChange={(e) => setAgain(e.target.value)} autoComplete="new-password" required /></label>}
-          {localError && <p className="error">{localError}</p>}
-          <button className="btn">{auth.needsSetup ? "Сохранить пароль" : "Войти"}</button>
-        </form>
-      </>
-    );
-  }
-  return <SettingsPanel {...props} serverURL={serverURL} onLogout={async () => { await api.AdminLogout(); setAuth({ needsSetup: false, loggedIn: false }); }} />;
+  return <SettingsPanel {...props} serverURL={serverURL} />;
 }
 
-function SettingsPanel(props: { settings: Settings; base: string; serverURL: string; onSaved: (s: Settings) => void; onError: (s: string) => void; onLogout: () => Promise<void> }) {
-  const [part, setPart] = useState<"look" | "images" | "reviews" | "address">("look");
+function SettingsPanel(props: { settings: Settings; base: string; serverURL: string; workers: Worker[]; onWorkers: (list: Worker[]) => void; onSaved: (s: Settings) => void; onError: (s: string) => void; onLogout: () => Promise<void> }) {
+  const [part, setPart] = useState<"look" | "images" | "reviews" | "address" | "staff">("look");
   const [name, setName] = useState(props.settings.name);
   const [color, setColor] = useState(props.settings.color);
   const [address, setAddress] = useState(props.settings.address);
@@ -932,7 +985,7 @@ function SettingsPanel(props: { settings: Settings; base: string; serverURL: str
         <button className="btn ghost" type="button" onClick={() => { void props.onLogout().catch((e) => props.onError(textOf(e))); }}>Выйти</button>
       </div>
       <div className="tabs subtabs">
-        {([["look", "Оформление"], ["images", "Картинки"], ["reviews", "Отзывы"], ["address", "Адрес"]] as const).map(([id, label]) => (
+        {([["look", "Оформление"], ["images", "Картинки"], ["reviews", "Отзывы"], ["address", "Адрес"], ["staff", "Сотрудники"]] as const).map(([id, label]) => (
           <button key={id} className={part === id ? "on" : ""} onClick={() => setPart(id)}>{label}</button>
         ))}
       </div>
@@ -1036,7 +1089,120 @@ function SettingsPanel(props: { settings: Settings; base: string; serverURL: str
           <button className="btn">Сохранить</button>
         </form>
       )}
+      {part === "staff" && <StaffPanel workers={props.workers} onWorkers={props.onWorkers} onError={props.onError} />}
     </>
+  );
+}
+
+function StaffPanel(props: { workers: Worker[]; onWorkers: (list: Worker[]) => void; onError: (s: string) => void }) {
+  const [draft, setDraft] = useState({ login: "", name: "", password: "" });
+  const [rows, setRows] = useState<Record<string, { login: string; name: string; password: string; blocked: boolean }>>({});
+
+  useEffect(() => {
+    const next: typeof rows = {};
+    for (const w of props.workers) next[w.id] = { login: w.login, name: w.name, password: "", blocked: w.blocked };
+    setRows(next);
+  }, [props.workers]);
+
+  async function reload() {
+    const list = await api.Workers();
+    props.onWorkers(list || []);
+  }
+
+  return (
+    <section className="card stack">
+      <h2>Аккаунты работников</h2>
+      <p className="lead">Логин и пароль. Работник видит только заказы, которые на него назначены.</p>
+      <form className="fields" onSubmit={async (e) => {
+        e.preventDefault();
+        try {
+          await api.CreateWorker(draft.login, draft.name, draft.password);
+          setDraft({ login: "", name: "", password: "" });
+          await reload();
+        } catch (err) { props.onError(textOf(err)); }
+      }}>
+        <label className="field">Логин<input value={draft.login} onChange={(e) => setDraft({ ...draft, login: e.target.value })} required /></label>
+        <label className="field">Имя<input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></label>
+        <label className="field">Пароль<input type="password" value={draft.password} onChange={(e) => setDraft({ ...draft, password: e.target.value })} autoComplete="new-password" required /></label>
+        <button className="btn">Добавить</button>
+      </form>
+      {props.workers.length === 0 && <p className="empty">Работников пока нет</p>}
+      {props.workers.map((w) => {
+        const row = rows[w.id] || { login: w.login, name: w.name, password: "", blocked: w.blocked };
+        return (
+          <form key={w.id} className="fields" onSubmit={async (e) => {
+            e.preventDefault();
+            try {
+              await api.UpdateWorker(w.id, row.login, row.name, row.blocked);
+              if (row.password.trim()) await api.ResetWorkerPassword(w.id, row.password);
+              await reload();
+            } catch (err) { props.onError(textOf(err)); }
+          }}>
+            <label className="field">Логин<input value={row.login} onChange={(e) => setRows({ ...rows, [w.id]: { ...row, login: e.target.value } })} required /></label>
+            <label className="field">Имя<input value={row.name} onChange={(e) => setRows({ ...rows, [w.id]: { ...row, name: e.target.value } })} /></label>
+            <label className="field">Новый пароль<input type="password" value={row.password} placeholder="не менять" onChange={(e) => setRows({ ...rows, [w.id]: { ...row, password: e.target.value } })} autoComplete="new-password" /></label>
+            <label className="field">Блокировка
+              <select value={row.blocked ? "1" : "0"} onChange={(e) => setRows({ ...rows, [w.id]: { ...row, blocked: e.target.value === "1" } })}>
+                <option value="0">Работает</option>
+                <option value="1">Заблокирован</option>
+              </select>
+            </label>
+            <div className="row">
+              <button className="btn">Сохранить</button>
+              <button type="button" className="btn ghost" onClick={async () => {
+                if (!window.confirm(`Удалить аккаунт ${w.login}? Заказы вернутся администратору.`)) return;
+                try { await api.DeleteWorker(w.id); await reload(); }
+                catch (err) { props.onError(textOf(err)); }
+              }}>Удалить</button>
+            </div>
+          </form>
+        );
+      })}
+    </section>
+  );
+}
+
+function Gate(props: { session: Staff; notice: string; onIn: (s: Staff) => void }) {
+  const [login, setLogin] = useState("admin");
+  const [password, setPassword] = useState("");
+  const [again, setAgain] = useState("");
+  const [serverURL, setServerURL] = useState("");
+  const [localError, setLocalError] = useState(props.notice);
+
+  useEffect(() => { api.ServerURL().then(setServerURL).catch(() => {}); }, []);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setLocalError("");
+    try {
+      if (props.session.needsSetup) {
+        if (password !== again) {
+          setLocalError("пароли не совпадают");
+          return;
+        }
+        await api.AdminSetup(password);
+      } else {
+        await api.Login(login, password);
+      }
+      props.onIn(await api.AdminStatus());
+    } catch (err) {
+      setLocalError(textOf(err));
+    }
+  }
+
+  return (
+    <div className="gate">
+      <form className="card stack" onSubmit={submit}>
+        <h1>{props.session.needsSetup ? "Пароль администратора" : "Вход"}</h1>
+        <p className="lead">{props.session.needsSetup ? "Пароля ещё нет. Задайте его. Логин администратора будет admin." : "Введите логин и пароль. У администратора логин admin."}</p>
+        {serverURL && <p className="lead">Сервер: {serverURL}</p>}
+        {!props.session.needsSetup && <label className="field">Логин<input value={login} onChange={(e) => setLogin(e.target.value)} autoComplete="username" required /></label>}
+        <label className="field">Пароль<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={props.session.needsSetup ? "new-password" : "current-password"} required /></label>
+        {props.session.needsSetup && <label className="field">Ещё раз<input type="password" value={again} onChange={(e) => setAgain(e.target.value)} autoComplete="new-password" required /></label>}
+        {localError && <p className="error">{localError}</p>}
+        <button className="btn">{props.session.needsSetup ? "Сохранить пароль" : "Войти"}</button>
+      </form>
+    </div>
   );
 }
 
