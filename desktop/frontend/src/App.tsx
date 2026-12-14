@@ -101,7 +101,7 @@ function checkImage(file: File) {
 
 export default function App() {
   const [tab, setTab] = useState<Tab>("orders");
-  const [settings, setSettings] = useState<Settings>({ name: "Поток", color: "#2F6FED", address: "" });
+  const [settings, setSettings] = useState<Settings>({ name: "DARTS", color: "#2F6FED", address: "" });
   const [base, setBase] = useState("");
   const [orders, setOrders] = useState<Order[]>([]);
   const [counts, setCounts] = useState({ total: 0, inWork: 0, ready: 0, issued: 0 });
@@ -204,7 +204,7 @@ function Shell(props: {
             {props.settings.logoUrl ? <img src={props.base + props.settings.logoUrl} alt="" /> : <Box />}
           </div>
           <div>
-            <strong>{props.settings.name || "Поток"}</strong>
+            <strong>{props.settings.name || "DARTS"}</strong>
             <small>Сервисный центр</small>
           </div>
         </div>
@@ -728,7 +728,7 @@ function SettingsScreen(props: { settings: Settings; base: string; onSaved: (s: 
               }} /></label>
               <button type="button" className="link" onClick={async () => {
                 try { props.onSaved(await api.ResetLogo()); } catch (err) { props.onError(textOf(err)); }
-              }}>Вернуть знак Потока</button>
+              }}>Вернуть знак DARTS</button>
             </div>
             <button className="btn">Сохранить</button>
           </section>

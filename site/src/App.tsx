@@ -38,7 +38,7 @@ function money(n: number) {
 }
 
 export default function App() {
-  const [settings, setSettings] = useState<Settings>({ name: "Поток", color: "#2F6FED", address: "" });
+  const [settings, setSettings] = useState<Settings>({ name: "DARTS", color: "#2F6FED", address: "" });
   const [images, setImages] = useState<Image[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
   const [phone, setPhone] = useState(localStorage.getItem(PHONE_KEY) || "");
@@ -49,7 +49,7 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.style.setProperty("--accent", settings.color);
-    document.title = settings.name || "Поток";
+    document.title = settings.name || "DARTS";
   }, [settings]);
 
   useEffect(() => {
@@ -101,7 +101,7 @@ export default function App() {
     <div className="shell">
       <header>
         <div className="brand">
-          <div className="mark">{settings.logoUrl ? <img src={settings.logoUrl} alt="" /> : (settings.name || "П").slice(0, 1)}</div>
+          <div className="mark">{settings.logoUrl ? <img src={settings.logoUrl} alt="" /> : (settings.name || "DARTS").slice(0, 1)}</div>
           {settings.name}
         </div>
         {orders && <button className="ghost" onClick={logout}>Выйти</button>}

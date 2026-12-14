@@ -36,7 +36,7 @@ func main() {
 
 	app := NewApp(backend)
 	err = wails.Run(&options.App{
-		Title:     "Поток",
+		Title:     "DARTS",
 		Width:     1280,
 		Height:    800,
 		MinWidth:  960,

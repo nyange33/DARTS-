@@ -117,8 +117,9 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 ALTER TABLE settings ADD COLUMN IF NOT EXISTS shop_key text NOT NULL DEFAULT '';
 ALTER TABLE settings ADD COLUMN IF NOT EXISTS session_secret text NOT NULL DEFAULT '';
-INSERT INTO settings (id, name, color, address) VALUES (1, 'Поток', '#2F6FED', '')
+INSERT INTO settings (id, name, color, address) VALUES (1, 'DARTS', '#2F6FED', '')
 ON CONFLICT (id) DO NOTHING;
+UPDATE settings SET name = 'DARTS' WHERE id = 1 AND name = 'Поток';
 
 CREATE TABLE IF NOT EXISTS orders (
     id uuid PRIMARY KEY,

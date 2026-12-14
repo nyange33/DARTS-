@@ -87,7 +87,7 @@ func loadShopKey(ctx context.Context, st *store.Store, dataDir string) (string, 
 
 func (a *App) Listen(site fs.FS) error {
 	api := (&httpapi.Server{Store: a.Store, ShopKey: a.ShopKey, DataDir: a.DataDir}).Handler()
-	log.Printf("Поток слушает http://%s", a.Addr)
+	log.Printf("DARTS слушает http://%s", a.Addr)
 	return http.ListenAndServe(a.Addr, withSite(api, site))
 }
 
