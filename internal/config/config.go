@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -179,36 +180,54 @@ func passwordRequired() bool {
 	}
 }
 
-// ConnectionErrorText — текст окна или журнала при ошибке старта. Пароль в него не попадает.
-func ConnectionErrorText(err error, cfg Config) string {
-	detail := ""
-	if err != nil {
-		detail = redactSecrets(err.Error(), cfg)
-	}
-	return fmt.Sprintf("Не удалось открыть базу.\n\n%s\n\nПроверь config.env рядом с программой.\nПользователь %s, база %s, адрес %s, порт %s.",
-		detail, cfg.User, cfg.Name, cfg.Host, cfg.Port)
+// ConnectionErrorText — текст окна или журнала при ошибке старта.
+// Сырой текст драйвера туда не входит: в нём бывает пароль.
+func ConnectionErrorText(_ error, cfg Config) string {
+	return fmt.Sprintf("Не удалось открыть базу.\n\nПроверь config.env рядом с программой.\nПользователь %s, база %s, адрес %s, порт %s.",
+		cfg.User, cfg.Name, cfg.Host, cfg.Port)
 }
 
 var (
-	urlPassword = regexp.MustCompile(`(?i)(://[^/\s:@]+:)[^@\s/]+@`)
-	kvPassword  = regexp.MustCompile(`(?i)(password\s*[=:]\s*)('[^']*'|"[^"]*"|\S+)`)
+	// До последнего @ перед хостом: пароль с @ иначе обрезается на первом.
+	userinfoPassword = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s]*@`)
+	kvPassword       = regexp.MustCompile(`(?i)(password\s*[=:]\s*)('[^']*'|"[^"]*"|\S+)`)
 )
 
 func redactSecrets(msg string, cfg Config) string {
-	if cfg.DatabaseURL != "" {
-		msg = strings.ReplaceAll(msg, cfg.DatabaseURL, "postgres://••••")
-	}
-	seen := map[string]bool{}
+	msg = userinfoPassword.ReplaceAllString(msg, "${1}••••@")
+	msg = kvPassword.ReplaceAllString(msg, "${1}••••")
+	done := map[string]bool{}
 	for _, secret := range []string{cfg.Password, passwordInURL(cfg.DatabaseURL)} {
-		if secret == "" || seen[secret] {
+		if len(secret) < 4 || done[secret] {
 			continue
 		}
-		seen[secret] = true
-		msg = strings.ReplaceAll(msg, secret, "••••")
+		done[secret] = true
+		for _, form := range passwordForms(secret) {
+			if form != "" {
+				msg = strings.ReplaceAll(msg, form, "••••")
+			}
+		}
 	}
-	msg = urlPassword.ReplaceAllString(msg, "${1}••••@")
-	msg = kvPassword.ReplaceAllString(msg, "${1}••••")
 	return msg
+}
+
+func passwordForms(secret string) []string {
+	userinfo := url.UserPassword("user", secret).String()
+	_, encoded, _ := strings.Cut(userinfo, ":")
+	forms := []string{secret, url.QueryEscape(secret), url.PathEscape(secret), encoded}
+	out := make([]string, 0, len(forms)*2)
+	seen := map[string]bool{}
+	for _, form := range forms {
+		for _, v := range []string{form, strings.ToLower(form)} {
+			if v == "" || seen[v] {
+				continue
+			}
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return len(out[i]) > len(out[j]) })
+	return out
 }
 
 func passwordInURL(raw string) string {
