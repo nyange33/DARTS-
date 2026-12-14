@@ -7,7 +7,8 @@ services:
       - potok-pg:/var/lib/postgresql/data
     ports:
       - "8748:8741"
-      - "6080:6080"
+      # Окно мастера по VNC только с этой машины, не из сети.
+      - "127.0.0.1:6080:6080"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 2s

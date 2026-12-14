@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -17,11 +18,12 @@ import (
 )
 
 type Server struct {
-	Store     *Store
-	ShopKey   string
-	DataDir   string
-	keyMu     sync.Mutex
-	macSecret []byte
+	Store          *Store
+	ShopKey        string
+	DataDir        string
+	TrustedProxies []*net.IPNet
+	keyMu          sync.Mutex
+	macSecret      []byte
 }
 
 type Store = store.Store
@@ -63,8 +65,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/shop/images", s.shop(s.uploadSiteImage))
 	mux.HandleFunc("DELETE /api/shop/images/{id}", s.shop(s.deleteImage))
 
-	uploads := http.StripPrefix("/uploads/", http.FileServer(http.Dir(filepath.Join(s.DataDir, "uploads"))))
-	mux.Handle("GET /uploads/", uploads)
+	mux.HandleFunc("GET /uploads", s.serveUpload)
+	mux.HandleFunc("GET /uploads/", s.serveUpload)
 	return guardWrites(mux)
 }
 
