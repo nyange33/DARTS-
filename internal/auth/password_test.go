@@ -20,4 +20,10 @@ func TestPasswordLength(t *testing.T) {
 	if !Check(hash, "correct-horse") || Check(hash, "other-horse") {
 		t.Fatal("bcrypt check")
 	}
+	if !IsPlaceholder("change-me") || !IsPlaceholder(" Change-Me-Admin ") {
+		t.Fatal("placeholder not recognized")
+	}
+	if IsPlaceholder("correct-horse") || IsPlaceholder("") {
+		t.Fatal("real password marked as placeholder")
+	}
 }

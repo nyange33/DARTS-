@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"path/filepath"
@@ -129,6 +130,68 @@ func TestSettingsNeedAdmin(t *testing.T) {
 	}
 }
 
+func TestRepeatLoginDropsPreviousSession(t *testing.T) {
+	url, err := store.TestDatabaseURL()
+	if err != nil {
+		if store.IsUnavailable(err) {
+			t.Skip(err)
+		}
+		t.Fatal(err)
+	}
+	t.Setenv("DATABASE_URL", url)
+	t.Setenv("DARTS_CONFIG", filepath.Join(t.TempDir(), "missing.env"))
+	t.Setenv("DATA_DIR", t.TempDir())
+	t.Setenv("SHOP_KEY", "test-shop-key")
+	t.Setenv("DARTS_ENV", "local")
+	t.Setenv("DARTS_ADMIN_PASSWORD", "")
+	t.Setenv("SERVER_URL", "")
+	backend, err := run.Open()
+	if err != nil {
+		if store.IsUnavailable(err) {
+			t.Skip(err)
+		}
+		t.Fatal(err)
+	}
+	unlock, err := backend.Store.LockAuth(context.Background())
+	if err != nil {
+		backend.Store.Close()
+		t.Fatal(err)
+	}
+	defer backend.Store.Close()
+	defer unlock()
+	if err := backend.Store.ClearAuth(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	app := serveForTest(t, backend)
+	ctx := context.Background()
+	if err := app.AdminSetup("correct-horse"); err != nil {
+		t.Fatal(err)
+	}
+	first := app.token
+	if err := app.AdminLogin("correct-horse"); err != nil {
+		t.Fatal(err)
+	}
+	second := app.token
+	if first == "" || second == "" || first == second {
+		t.Fatal("login did not replace the session")
+	}
+	if _, err := backend.Store.AccountByToken(ctx, first); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("previous session still valid", err)
+	}
+	if _, err := backend.Store.AccountByToken(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.AdminLogout(); err != nil {
+		t.Fatal(err)
+	}
+	if app.token != "" {
+		t.Fatal("token kept after logout")
+	}
+	if _, err := backend.Store.AccountByToken(ctx, second); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("logout left the session", err)
+	}
+}
+
 func serveForTest(t *testing.T, backend *run.App) *App {
 	t.Helper()
 	app := NewApp(backend)
@@ -142,6 +205,7 @@ func serveAPI(t *testing.T, backend *run.App) string {
 		Store:           backend.Store,
 		DataDir:         backend.DataDir,
 		AllowAdminSetup: backend.AllowAdminSetup,
+		Production:      backend.Production,
 		TrustedProxies:  backend.TrustedProxies,
 	}).Handler()
 	srv := httptest.NewServer(h)

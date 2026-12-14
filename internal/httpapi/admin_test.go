@@ -70,7 +70,7 @@ func TestAdminLoginSession(t *testing.T) {
 		t.Fatalf("setup: %d %s", setup.Code, setup.Body.String())
 	}
 	cookies := setup.Result().Cookies()
-	if len(cookies) != 1 || cookies[0].Name != adminCookie || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteLaxMode || cookies[0].Secure {
+	if len(cookies) != 1 || cookies[0].Name != adminCookie || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode || cookies[0].Secure {
 		t.Fatalf("cookie: %+v", cookies)
 	}
 	again := do(h, http.MethodPost, "/api/admin/setup", `{"password":"another-horse"}`, nil)
@@ -146,5 +146,60 @@ func TestProductionSetupIsClosed(t *testing.T) {
 	rec := do(h, http.MethodPost, "/api/admin/setup", `{"password":"correct-horse"}`, nil)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("production setup: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestProductionLoginRejectsPlaceholder(t *testing.T) {
+	st, err := store.OpenTest(context.Background())
+	if err != nil {
+		if store.IsUnavailable(err) {
+			t.Skip(err)
+		}
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	lockAuth(t, st)
+	resetAttempts()
+	if err := st.SetAdminPassword(context.Background(), "change-me-admin"); err != nil {
+		t.Fatal(err)
+	}
+	h := (&Server{Store: st, Production: true}).Handler()
+	bad := do(h, http.MethodPost, "/api/admin/login", `{"password":"change-me-admin"}`, nil)
+	if bad.Code != http.StatusUnauthorized || !strings.Contains(bad.Body.String(), "заглушка") {
+		t.Fatalf("placeholder login: %d %s", bad.Code, bad.Body.String())
+	}
+	if len(bad.Result().Cookies()) != 0 {
+		t.Fatal("placeholder login set a cookie")
+	}
+	if err := st.SetAdminPassword(context.Background(), "correct-horse"); err != nil {
+		t.Fatal(err)
+	}
+	ok := do(h, http.MethodPost, "/api/admin/login", `{"password":"correct-horse"}`, nil)
+	if ok.Code != http.StatusOK {
+		t.Fatalf("real login: %d %s", ok.Code, ok.Body.String())
+	}
+	adminCookie := ok.Result().Cookies()
+	if len(adminCookie) != 1 || adminCookie[0].SameSite != http.SameSiteStrictMode {
+		t.Fatalf("admin cookie: %+v", adminCookie)
+	}
+	placeholderWorker := do(h, http.MethodPost, "/api/admin/workers", `{"login":"ivan","name":"Иван","password":"change-me"}`, adminCookie[0])
+	if placeholderWorker.Code != http.StatusBadRequest || !strings.Contains(placeholderWorker.Body.String(), "заглушка") {
+		t.Fatalf("placeholder worker: %d %s", placeholderWorker.Code, placeholderWorker.Body.String())
+	}
+	worker := do(h, http.MethodPost, "/api/admin/workers", `{"login":"ivan","name":"Иван","password":"worker-pass-1"}`, adminCookie[0])
+	if worker.Code != http.StatusOK {
+		t.Fatalf("create worker: %d %s", worker.Code, worker.Body.String())
+	}
+	workerBad := do(h, http.MethodPost, "/api/admin/login", `{"login":"ivan","password":"change-me"}`, nil)
+	if workerBad.Code != http.StatusUnauthorized || !strings.Contains(workerBad.Body.String(), "заглушка") {
+		t.Fatalf("worker placeholder: %d %s", workerBad.Code, workerBad.Body.String())
+	}
+	workerOK := do(h, http.MethodPost, "/api/admin/login", `{"login":"ivan","password":"worker-pass-1"}`, nil)
+	if workerOK.Code != http.StatusOK {
+		t.Fatalf("worker login: %d %s", workerOK.Code, workerOK.Body.String())
+	}
+	staffCookie := workerOK.Result().Cookies()
+	if len(staffCookie) != 1 || staffCookie[0].SameSite != http.SameSiteStrictMode {
+		t.Fatalf("worker cookie: %+v", staffCookie)
 	}
 }

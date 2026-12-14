@@ -141,13 +141,15 @@ docker compose up --build
 
 ```bash
 cp deploy/env.example deploy/.env
-# В deploy/.env замените пароль базы и DARTS_ADMIN_PASSWORD.
+# В deploy/.env задайте пароль базы и DARTS_ADMIN_PASSWORD. Пустые значения compose не примет.
 docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
 ```
 
-Сайт на самой машине: http://127.0.0.1:8741. Порт наружу тоже открыт, чтобы можно было зайти без прокси. Postgres снаружи не опубликован. Данные базы — том `darts_pg`, картинки — том `darts_uploads` (внутри контейнера это `/data/uploads`). У сервисов `restart: unless-stopped` и проверка `/api/health`.
+Сайт на самой машине: http://127.0.0.1:8741. Порт 8741 опубликован только на `127.0.0.1`, не на всех интерфейсах: прямой HTTP снаружи обошёл бы Caddy и позволил бы подделать `X-Forwarded-For`, потому что сеть Docker входит в `TRUSTED_PROXIES`. Postgres снаружи не опубликован. Данные базы — том `darts_pg`, картинки — том `darts_uploads` (внутри контейнера это `/data/uploads`). Сервер работает от пользователя `darts` (uid 8741). Новый том получает эти права из образа. Если том уже был создан от root, один раз выполните `docker compose exec -u root --entrypoint chown server -R 8741:8741 /data`. У сервисов `restart: unless-stopped` и проверка `/api/health`.
 
-HTTPS через Caddy, сертификат выпускается сам. В `deploy/.env` укажите `DARTS_DOMAIN` и оставьте `TRUSTED_PROXIES` сетью Docker, чтобы лимит входа видел адрес клиента, а не прокси.
+В `deploy/.env` пароль базы и `DARTS_ADMIN_PASSWORD` обязательны: пустое значение compose не примет. Заглушки `change-me` и `change-me-admin` рабочий сервер отвергает.
+
+HTTPS через Caddy, сертификат выпускается сам. В `deploy/.env` укажите `DARTS_DOMAIN` и оставьте `TRUSTED_PROXIES` сетью Docker, чтобы лимит входа видел адрес клиента, а не прокси. Снаружи открыты 80 и 443. С этой машины сайт по-прежнему доступен на http://127.0.0.1:8741.
 
 ```bash
 docker compose -f deploy/docker-compose.yml --env-file deploy/.env --profile proxy up -d

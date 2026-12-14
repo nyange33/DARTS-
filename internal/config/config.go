@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/nyange33/darts/internal/auth"
 )
 
 // Config — подключение к базе и адрес, на котором открывается окно.
@@ -159,6 +161,9 @@ func apply(vals map[string]string, cfg *Config) {
 // Validate останавливает рабочий запуск без пароля базы.
 // Локальная сборка пароль не требует: его задают в config.env по образцу.
 func (c Config) Validate() error {
+	if (passwordRequired() || c.Production()) && (auth.IsPlaceholder(c.Password) || auth.IsPlaceholder(passwordInURL(c.DatabaseURL))) {
+		return errors.New("пароль базы — известная заглушка: замените POSTGRES_PASSWORD")
+	}
 	if c.hasPassword() || (!passwordRequired() && !c.Production()) {
 		return nil
 	}

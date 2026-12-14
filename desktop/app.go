@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -91,18 +92,64 @@ func (a *App) Login(login, password string) (AdminStatus, error) {
 	if !httpapi.AllowKeyed("admin", "desktop") {
 		return AdminStatus{}, errors.New("слишком много попыток, подождите")
 	}
-	if err := a.call(http.MethodPost, "/api/admin/login", map[string]string{"login": login, "password": password}, nil); err != nil {
+	a.mu.Lock()
+	old := a.token
+	a.token = ""
+	a.mu.Unlock()
+	err := a.call(http.MethodPost, "/api/admin/login", map[string]string{"login": login, "password": password}, nil)
+	if err != nil {
+		a.mu.Lock()
+		if a.token == "" {
+			a.token = old
+		}
+		a.mu.Unlock()
 		return AdminStatus{}, err
+	}
+	a.mu.Lock()
+	fresh := a.token
+	a.mu.Unlock()
+	if old != "" && old != fresh {
+		if err := a.logoutToken(old); err != nil {
+			_ = a.logoutToken(fresh)
+			a.mu.Lock()
+			if a.token == "" || a.token == fresh {
+				a.token = old
+			}
+			a.mu.Unlock()
+			return AdminStatus{}, err
+		}
 	}
 	return a.AdminStatus()
 }
 
 func (a *App) AdminLogout() error {
-	err := a.call(http.MethodPost, "/api/admin/logout", nil, nil)
 	a.mu.Lock()
-	a.token = ""
+	token := a.token
+	a.mu.Unlock()
+	var err error
+	if token != "" {
+		err = a.logoutToken(token)
+		if err != nil {
+			log.Printf("не удалось закрыть сессию")
+		}
+	}
+	a.mu.Lock()
+	if a.token == token {
+		a.token = ""
+	}
 	a.mu.Unlock()
 	return err
+}
+
+func (a *App) logoutToken(token string) error {
+	req, err := http.NewRequest(http.MethodPost, a.base+"/api/admin/logout", nil)
+	if err != nil {
+		return err
+	}
+	if token != "" {
+		req.AddCookie(&http.Cookie{Name: staffCookie, Value: token})
+	}
+	return a.finish(req, nil)
 }
 
 func (a *App) ListOrders(query, status, assignee string, limit, offset int) (store.ListResult, error) {
@@ -386,9 +433,15 @@ func (a *App) finish(req *http.Request, out any) error {
 		if c.Name != staffCookie {
 			continue
 		}
+		sent := ""
+		if reqCookie, err := req.Cookie(staffCookie); err == nil {
+			sent = reqCookie.Value
+		}
 		a.mu.Lock()
 		if c.MaxAge < 0 || c.Value == "" {
-			a.token = ""
+			if a.token == sent {
+				a.token = ""
+			}
 		} else {
 			a.token = c.Value
 		}

@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"net/http"
+
+	"github.com/nyange33/darts/internal/auth"
 )
 
 func (s *Server) listWorkers(w http.ResponseWriter, r *http.Request) {
@@ -20,6 +22,10 @@ func (s *Server) createWorker(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	if !readJSON(w, r, &body) {
+		return
+	}
+	if s.Production && auth.IsPlaceholder(body.Password) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "этот пароль — известная заглушка"})
 		return
 	}
 	user, err := s.Store.CreateWorker(r.Context(), body.Login, body.Name, body.Password)
@@ -52,6 +58,10 @@ func (s *Server) resetWorkerPassword(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	if !readJSON(w, r, &body) {
+		return
+	}
+	if s.Production && auth.IsPlaceholder(body.Password) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "этот пароль — известная заглушка"})
 		return
 	}
 	if err := s.Store.ResetWorkerPassword(r.Context(), r.PathValue("id"), body.Password); err != nil {

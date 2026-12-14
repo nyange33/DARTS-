@@ -127,6 +127,24 @@ func TestAdminPasswordIsNotADatabasePassword(t *testing.T) {
 	}
 }
 
+func TestProductionRejectsPlaceholderDatabasePassword(t *testing.T) {
+	t.Setenv("DARTS_ENV", "production")
+	t.Setenv("DARTS_CONFIG", filepath.Join(t.TempDir(), "missing.env"))
+	t.Setenv("POSTGRES_PASSWORD", "change-me")
+	t.Setenv("DATABASE_URL", "")
+	t.Setenv("DARTS_ADMIN_PASSWORD", "")
+	err := Load().Validate()
+	if err == nil || !strings.Contains(err.Error(), "заглушка") {
+		t.Fatal(err)
+	}
+	t.Setenv("POSTGRES_PASSWORD", "")
+	t.Setenv("DATABASE_URL", "postgres://darts:change-me-admin@127.0.0.1:5432/darts?sslmode=disable")
+	err = Load().Validate()
+	if err == nil || !strings.Contains(err.Error(), "заглушка") {
+		t.Fatal(err)
+	}
+}
+
 func TestProductionRequiresPassword(t *testing.T) {
 	t.Setenv("DARTS_ENV", "production")
 	t.Setenv("DARTS_CONFIG", filepath.Join(t.TempDir(), "missing.env"))

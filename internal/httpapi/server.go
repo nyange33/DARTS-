@@ -26,6 +26,7 @@ type Server struct {
 	DataDir         string
 	TrustedProxies  []*net.IPNet
 	AllowAdminSetup bool
+	Production      bool
 	keyMu           sync.Mutex
 	macSecret       []byte
 }

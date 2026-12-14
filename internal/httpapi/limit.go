@@ -148,10 +148,19 @@ func forwardedClientIP(r *http.Request, trusted func(string) bool) string {
 	return ""
 }
 
-// AllowKeyed — тот же предел, что у входа клиента: по ключу, за минуту и за сутки.
+// AllowKeyed ограничивает попытки.
+// Вход клиента дополнительно режется общим счётчиком за минуту и за сутки:
+// так перебор номера заказа с разных адресов не раздувается.
+// Вход администратора считается только по своему ключу. Общий счётчик
+// позволял чужим адресам закрыть вход.
 func AllowKeyed(kind, key string) bool {
-	return attempts.allow(kind+":ip:"+key, 40, 10*time.Minute) &&
-		attempts.allow(kind+":min", 60, time.Minute) &&
+	if !attempts.allow(kind+":ip:"+key, 40, 10*time.Minute) {
+		return false
+	}
+	if kind == "admin" {
+		return true
+	}
+	return attempts.allow(kind+":min", 60, time.Minute) &&
 		attempts.allow(kind+":day", 500, 24*time.Hour)
 }
 
