@@ -82,6 +82,10 @@ func (s *Server) adminLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) startAdminSession(w http.ResponseWriter, r *http.Request, password string) {
+	if s.Production && auth.IsPlaceholder(password) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "этот пароль — известная заглушка"})
+		return
+	}
 	id, err := s.Store.CheckAdminPassword(r.Context(), password)
 	if errors.Is(err, store.ErrBadPassword) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "неверный пароль"})
@@ -118,7 +122,7 @@ func (s *Server) setAdminCookie(w http.ResponseWriter, r *http.Request, token st
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
+		SameSite: http.SameSiteStrictMode,
 		Secure:   cookieSecure(r),
 		MaxAge:   int(auth.SessionTTL.Seconds()),
 	})
@@ -130,7 +134,7 @@ func (s *Server) clearAdminCookie(w http.ResponseWriter, r *http.Request) {
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
+		SameSite: http.SameSiteStrictMode,
 		Secure:   cookieSecure(r),
 		MaxAge:   -1,
 	})

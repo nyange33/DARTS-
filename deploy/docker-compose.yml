@@ -6,7 +6,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-darts}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?задайте POSTGRES_PASSWORD в deploy/.env}
       POSTGRES_DB: ${POSTGRES_DB:-darts}
     volumes:
       - pg:/var/lib/postgresql/data
@@ -27,16 +27,19 @@ services:
     environment:
       DARTS_ENV: production
       POSTGRES_USER: ${POSTGRES_USER:-darts}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?задайте POSTGRES_PASSWORD в deploy/.env}
       POSTGRES_DB: ${POSTGRES_DB:-darts}
       DB_HOST: postgres
       DB_PORT: "5432"
       ADDR: 0.0.0.0:8741
       DATA_DIR: /data
-      DARTS_ADMIN_PASSWORD: ${DARTS_ADMIN_PASSWORD:-}
+      DARTS_ADMIN_PASSWORD: ${DARTS_ADMIN_PASSWORD:?задайте DARTS_ADMIN_PASSWORD в deploy/.env}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-172.16.0.0/12}
+    # Только эта машина. Снаружи сайт открывает Caddy (профиль proxy).
+    # Прямой порт на всех интерфейсах обходил бы HTTPS и давал подделать X-Forwarded-For:
+    # мост Docker входит в TRUSTED_PROXIES.
     ports:
-      - "8741:8741"
+      - "127.0.0.1:8741:8741"
     volumes:
       - uploads:/data
     healthcheck:

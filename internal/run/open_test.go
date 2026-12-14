@@ -88,6 +88,18 @@ func TestAdminEnvInitializesOnce(t *testing.T) {
 	}
 }
 
+func TestProductionRejectsPlaceholderAdmin(t *testing.T) {
+	t.Setenv("DARTS_ENV", "production")
+	t.Setenv("DARTS_CONFIG", filepath.Join(t.TempDir(), "missing.env"))
+	t.Setenv("POSTGRES_PASSWORD", "real-secret")
+	t.Setenv("DATABASE_URL", "")
+	t.Setenv("DARTS_ADMIN_PASSWORD", "change-me-admin")
+	_, err := Open()
+	if err == nil || !strings.Contains(err.Error(), "заглушка") {
+		t.Fatal(err)
+	}
+}
+
 func TestBindBusyPort(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

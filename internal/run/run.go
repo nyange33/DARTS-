@@ -29,6 +29,7 @@ type App struct {
 	Addr            string
 	ServerURL       string
 	AllowAdminSetup bool
+	Production      bool
 	TrustedProxies  []*net.IPNet
 }
 
@@ -49,6 +50,9 @@ func Open() (*App, error) {
 	cfg := config.Load()
 	if err := cfg.Validate(); err != nil {
 		return nil, err
+	}
+	if cfg.Production() && auth.IsPlaceholder(cfg.AdminPassword) {
+		return nil, Notice{Text: "DARTS_ADMIN_PASSWORD — известная заглушка, задайте другой пароль"}
 	}
 	trusted, err := httpapi.ParseTrustedProxies(cfg.TrustedProxies)
 	if err != nil {
@@ -79,6 +83,7 @@ func Open() (*App, error) {
 		Addr:            cfg.Addr,
 		ServerURL:       cfg.ServerURL,
 		AllowAdminSetup: !cfg.Production(),
+		Production:      cfg.Production(),
 		TrustedProxies:  trusted,
 	}, nil
 }
@@ -157,6 +162,7 @@ func (a *App) Serve(ln net.Listener, site fs.FS) error {
 		DataDir:         a.DataDir,
 		TrustedProxies:  a.TrustedProxies,
 		AllowAdminSetup: a.AllowAdminSetup,
+		Production:      a.Production,
 	}).Handler()
 	log.Printf("DARTS слушает http://%s", a.Addr)
 	return http.Serve(ln, withSite(api, site))

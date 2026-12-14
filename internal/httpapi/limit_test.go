@@ -33,6 +33,35 @@ func TestEvictsExpiredAttempts(t *testing.T) {
 	}
 }
 
+func TestAdminLimitDoesNotLockOtherAddresses(t *testing.T) {
+	resetAttempts()
+	t.Cleanup(resetAttempts)
+	for i := 0; i < 40; i++ {
+		if !AllowKeyed("admin", "198.51.100.1") {
+			t.Fatalf("attempt %d", i)
+		}
+	}
+	if AllowKeyed("admin", "198.51.100.1") {
+		t.Fatal("the same address was not limited")
+	}
+	if !AllowKeyed("admin", "198.51.100.2") {
+		t.Fatal("another address was locked out of admin login")
+	}
+}
+
+func TestClientLookupLimitStaysGlobal(t *testing.T) {
+	resetAttempts()
+	t.Cleanup(resetAttempts)
+	for i := 0; i < 60; i++ {
+		if !AllowKeyed("number", fmt.Sprintf("198.51.100.%d", i)) {
+			t.Fatalf("attempt %d", i)
+		}
+	}
+	if AllowKeyed("number", "203.0.113.9") {
+		t.Fatal("order lookup no longer has a global cap")
+	}
+}
+
 func TestClientIPIgnoresForwardedHeader(t *testing.T) {
 	s := &Server{}
 	req := httptest.NewRequest(http.MethodGet, "/", nil)

@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/nyange33/darts/internal/auth"
 	"github.com/nyange33/darts/internal/config"
 	"github.com/nyange33/darts/internal/store"
 )
@@ -36,6 +37,10 @@ func ResetFrom(in io.Reader, out io.Writer, fd int) int {
 	cfg := config.Load()
 	if err := cfg.Validate(); err != nil {
 		fmt.Fprintln(out, err.Error())
+		return 1
+	}
+	if cfg.Production() && auth.IsPlaceholder(password) {
+		fmt.Fprintln(out, "этот пароль — известная заглушка, задайте другой")
 		return 1
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

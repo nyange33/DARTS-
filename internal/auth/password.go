@@ -2,6 +2,7 @@ package auth
 
 import (
 	"errors"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -40,6 +41,17 @@ func Hash(password string) (string, error) {
 		return "", err
 	}
 	return string(sum), nil
+}
+
+// IsPlaceholder — пароли из старого образца deploy/env.example.
+// В рабочей среде их нельзя ни задать, ни принять.
+func IsPlaceholder(password string) bool {
+	switch strings.ToLower(strings.TrimSpace(password)) {
+	case "change-me", "change-me-admin":
+		return true
+	default:
+		return false
+	}
 }
 
 func Check(hash, password string) bool {

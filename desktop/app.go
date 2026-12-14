@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"log"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -77,12 +78,26 @@ func (a *App) AdminLogin(password string) error {
 func (a *App) AdminLogout() error {
 	a.mu.Lock()
 	token := a.adminToken
-	a.adminToken = ""
 	a.mu.Unlock()
-	return a.backend.Store.DeleteSession(context.Background(), token)
+	var err error
+	if token != "" {
+		err = a.backend.Store.DeleteSession(context.Background(), token)
+		if err != nil {
+			log.Printf("не удалось закрыть сессию администратора")
+		}
+	}
+	a.mu.Lock()
+	if a.adminToken == token {
+		a.adminToken = ""
+	}
+	a.mu.Unlock()
+	return err
 }
 
 func (a *App) rememberAdmin(password string) error {
+	if a.backend.Production && auth.IsPlaceholder(password) {
+		return errors.New("этот пароль — известная заглушка")
+	}
 	id, err := a.backend.Store.CheckAdminPassword(context.Background(), password)
 	if errors.Is(err, store.ErrBadPassword) {
 		return errors.New("неверный пароль")
@@ -93,6 +108,15 @@ func (a *App) rememberAdmin(password string) error {
 	token, err := a.backend.Store.CreateSession(context.Background(), id, auth.SessionTTL)
 	if err != nil {
 		return err
+	}
+	a.mu.Lock()
+	old := a.adminToken
+	a.mu.Unlock()
+	if old != "" && old != token {
+		if err := a.backend.Store.DeleteSession(context.Background(), old); err != nil {
+			_ = a.backend.Store.DeleteSession(context.Background(), token)
+			return err
+		}
 	}
 	a.mu.Lock()
 	a.adminToken = token
