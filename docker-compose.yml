@@ -1,0 +1,40 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: darts
+      POSTGRES_PASSWORD: darts
+      POSTGRES_DB: darts
+    volumes:
+      - potok-pg:/var/lib/postgresql/data
+    ports:
+      - "8748:8741"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U darts -d darts"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  desktop:
+    # Общая сеть с Postgres, чтобы база открывалась как 127.0.0.1.
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://darts:darts@127.0.0.1:5432/darts?sslmode=disable
+      ADDR: 0.0.0.0:8741
+      DATA_DIR: /data
+      DISPLAY: ${DISPLAY:-:1}
+      XAUTHORITY: /root/.Xauthority
+      GDK_BACKEND: x11
+    network_mode: service:postgres
+    volumes:
+      - potok-data:/data
+      - /tmp/.X11-unix:/tmp/.X11-unix
+      - ${XAUTHORITY:-/home/ubuntu/.Xauthority}:/root/.Xauthority:ro
+
+volumes:
+  potok-pg:
+  potok-data:
