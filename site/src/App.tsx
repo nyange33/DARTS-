@@ -96,6 +96,18 @@ export default function App() {
   }
 
   const cover = images.find((i) => i.kind === "cover");
+  const gallery = images.filter((i) => i.kind === "gallery");
+  const showingList = orders !== null && !order;
+
+  useEffect(() => {
+    if (!showingList) return;
+    const timer = window.setInterval(() => {
+      send("/api/client/orders")
+        .then((data) => setOrders(data.orders || []))
+        .catch(() => {});
+    }, 8000);
+    return () => window.clearInterval(timer);
+  }, [showingList]);
 
   return (
     <div className="shell">
@@ -112,6 +124,7 @@ export default function App() {
         <Login
           settings={settings}
           cover={cover?.url}
+          gallery={gallery}
           reviews={reviews}
           onPhone={async (value) => { try { await loginPhone(value); } catch (e) { setError(e instanceof Error ? e.message : "не получилось"); } }}
           onNumber={async (number) => {
@@ -129,7 +142,7 @@ export default function App() {
       {orders && !order && (
         <section>
           <h1>Мои заказы</h1>
-          <p className="lead">Телефон {phone}. Статус обновляется, когда мастер сохраняет заказ.</p>
+          <p className="lead">Телефон {phone}. Статус обновляется сам.</p>
           {orders.length === 0 ? <p className="card">Заказов с этим телефоном нет</p> : (
             <div className="list">
               {orders.map((item) => (
@@ -158,6 +171,7 @@ export default function App() {
 function Login(props: {
   settings: Settings;
   cover?: string;
+  gallery: Image[];
   reviews: Review[];
   onPhone: (phone: string) => Promise<void>;
   onNumber: (number: string) => Promise<void>;
@@ -182,6 +196,11 @@ function Login(props: {
     <div className="grid">
       <section className="card">
         {props.cover && <img className="cover" src={props.cover} alt="" />}
+        {props.gallery.length > 0 && (
+          <div className="gallery">
+            {props.gallery.map((im) => <img key={im.id} src={im.url} alt={im.label || ""} />)}
+          </div>
+        )}
         <h1>{props.settings.name}</h1>
         <p className="lead">Посмотрите, готов ли ремонт. Вход по телефону, который называли в мастерской, или по номеру заказа.</p>
         <div className="tabs">

@@ -105,7 +105,19 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 func (s *Store) Close() { s.pool.Close() }
 
 func (s *Store) migrate(ctx context.Context) error {
-	_, err := s.pool.Exec(ctx, `
+	// Два теста открывают базу сразу. CREATE TABLE одновременно ломает каталог Postgres.
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	const migrateLock = int64(87411027)
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, migrateLock); err != nil {
+		return err
+	}
+	defer conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, migrateLock)
+
+	_, err = s.pool.Exec(ctx, `
 CREATE TABLE IF NOT EXISTS settings (
     id int PRIMARY KEY CHECK (id = 1),
     name text NOT NULL,
@@ -119,7 +131,11 @@ ALTER TABLE settings ADD COLUMN IF NOT EXISTS shop_key text NOT NULL DEFAULT '';
 ALTER TABLE settings ADD COLUMN IF NOT EXISTS session_secret text NOT NULL DEFAULT '';
 INSERT INTO settings (id, name, color, address) VALUES (1, 'DARTS', '#2F6FED', '')
 ON CONFLICT (id) DO NOTHING;
-UPDATE settings SET name = 'DARTS' WHERE id = 1 AND name = 'Поток';
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    id text PRIMARY KEY,
+    applied_at timestamptz NOT NULL DEFAULT now()
+);
 
 CREATE TABLE IF NOT EXISTS orders (
     id uuid PRIMARY KEY,
@@ -166,6 +182,40 @@ CREATE TABLE IF NOT EXISTS site_images (
     created_at timestamptz NOT NULL DEFAULT now()
 );
 `)
+	if err != nil {
+		return err
+	}
+	if err := s.migrateShopName(ctx); err != nil {
+		return err
+	}
+	return s.keepNewestCover(ctx)
+}
+
+// migrateShopName один раз переименовывает старое имя «Поток» в «DARTS».
+// Повторный запуск имя не трогает: мастерская может называться «Поток» нарочно.
+func (s *Store) migrateShopName(ctx context.Context) error {
+	var done bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE id = $1)`, "rename-potok-to-darts").Scan(&done); err != nil {
+		return err
+	}
+	if done {
+		return nil
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE settings SET name = 'DARTS' WHERE id = 1 AND name = 'Поток'`); err != nil {
+		return err
+	}
+	_, err := s.pool.Exec(ctx, `INSERT INTO schema_migrations (id) VALUES ($1) ON CONFLICT (id) DO NOTHING`, "rename-potok-to-darts")
+	return err
+}
+
+// keepNewestCover оставляет одну обложку — самую новую. Прежние снимки остаются в галерее.
+func (s *Store) keepNewestCover(ctx context.Context) error {
+	_, err := s.pool.Exec(ctx, `
+UPDATE site_images SET kind = 'gallery'
+WHERE kind = 'cover'
+  AND id NOT IN (
+    SELECT id FROM site_images WHERE kind = 'cover' ORDER BY created_at DESC, id DESC LIMIT 1
+  )`)
 	return err
 }
 
@@ -186,8 +236,8 @@ func (s *Store) CreateOrder(ctx context.Context, in CreateInput) (Order, error) 
 	if err != nil {
 		return Order{}, InputError{Msg: err.Error()}
 	}
-	if in.DiagnosisAmount < 0 || in.RepairAmount < 0 {
-		return Order{}, InputError{Msg: "сумма не может быть отрицательной"}
+	if err := checkAmounts(in.DiagnosisAmount, in.RepairAmount); err != nil {
+		return Order{}, err
 	}
 	number, err := s.freeNumber(ctx)
 	if err != nil {
@@ -234,6 +284,9 @@ func randomDigits(n int) (string, error) {
 }
 
 func (s *Store) OrderByID(ctx context.Context, id string, staff bool) (Order, error) {
+	if err := checkID(id); err != nil {
+		return Order{}, err
+	}
 	return s.one(ctx, `SELECT `+orderCols+` FROM orders WHERE id = $1`, staff, id)
 }
 
@@ -259,19 +312,26 @@ func (s *Store) OrdersByPhone(ctx context.Context, raw string) ([]Order, error) 
 }
 
 type ListResult struct {
-	Orders []Order `json:"orders"`
-	Counts Counts  `json:"counts"`
+	Orders  []Order `json:"orders"`
+	Counts  Counts  `json:"counts"`
+	Matched int     `json:"matched"`
 }
 
-func (s *Store) List(ctx context.Context, query string) (ListResult, error) {
+func (s *Store) List(ctx context.Context, query, statusFilter string, limit, offset int) (ListResult, error) {
 	q := strings.TrimSpace(query)
-	qDigits := digitsOnly(q)
+	st := strings.TrimSpace(statusFilter)
+	rawDigits := digitsOnly(q)
+	phoneDigits := phoneSearchDigits(q)
+	limit, offset = clampPage(limit, offset)
+	var matched int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM orders WHERE `+listFilter, q, rawDigits, phoneDigits, st).Scan(&matched); err != nil {
+		return ListResult{}, err
+	}
 	rows, err := s.pool.Query(ctx, `
 SELECT `+orderCols+` FROM orders
-WHERE $1 = '' OR client_name ILIKE '%' || $1 || '%' OR model ILIKE '%' || $1 || '%'
-   OR ($2 <> '' AND (public_number = $2 OR phone_digits LIKE '%' || $2 || '%'))
+WHERE `+listFilter+`
 ORDER BY created_at DESC
-LIMIT 100`, q, qDigits)
+LIMIT $5 OFFSET $6`, q, rawDigits, phoneDigits, st, limit, offset)
 	if err != nil {
 		return ListResult{}, err
 	}
@@ -290,7 +350,7 @@ FROM orders`).Scan(&c.Total, &c.InWork, &c.Ready, &c.Issued)
 	if err != nil {
 		return ListResult{}, err
 	}
-	return ListResult{Orders: list, Counts: c}, nil
+	return ListResult{Orders: list, Counts: c, Matched: matched}, nil
 }
 
 const orderCols = `id::text, public_number, client_name, phone_digits, model, serial_number, kit, fault, diagnosis_amount, repair_amount, price_confirmed, status, photo_path, created_at, issued_at`
@@ -355,6 +415,9 @@ func scanOrders(rows pgx.Rows, staff bool) ([]Order, error) {
 }
 
 func (s *Store) SetStatus(ctx context.Context, id, to string) (Order, error) {
+	if err := checkID(id); err != nil {
+		return Order{}, err
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Order{}, err
@@ -410,26 +473,50 @@ func (s *Store) address(ctx context.Context, tx pgx.Tx) (string, error) {
 	return strings.TrimSpace(addr), err
 }
 
+// SetPrice меняет суммы, пока заказ в «Принят» или «Диагностика».
+// Строка блокируется, чтобы сохранение не затёрло подтверждение, пришедшее в ту же секунду.
+// Та же сумма подтверждение не снимает: «Подтвердил на месте», затем «Сохранить сумму»
+// оставляет цену подтверждённой. Новая сумма снимает подтверждение — клиент соглашался на другую цену.
 func (s *Store) SetPrice(ctx context.Context, id string, diagnosis, repair int) (Order, error) {
-	if diagnosis < 0 || repair < 0 {
-		return Order{}, InputError{Msg: "сумма не может быть отрицательной"}
+	if err := checkID(id); err != nil {
+		return Order{}, err
 	}
-	tag, err := s.pool.Exec(ctx, `
-UPDATE orders SET diagnosis_amount = $1, repair_amount = $2, price_confirmed = false
-WHERE id = $3 AND status IN ('Принят','Диагностика')`, diagnosis, repair, id)
+	if err := checkAmounts(diagnosis, repair); err != nil {
+		return Order{}, err
+	}
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Order{}, err
 	}
-	if tag.RowsAffected() == 0 {
-		if _, err := s.OrderByID(ctx, id, true); err != nil {
+	defer tx.Rollback(ctx)
+	o, err := s.lock(ctx, tx, id)
+	if err != nil {
+		return Order{}, err
+	}
+	if o.Status != status.Accepted && o.Status != status.Diagnosis {
+		return Order{}, InputError{Msg: "сумму можно менять только до начала ремонта"}
+	}
+	if o.DiagnosisAmount == diagnosis && o.RepairAmount == repair {
+		if err := tx.Commit(ctx); err != nil {
 			return Order{}, err
 		}
-		return Order{}, InputError{Msg: "сумму можно менять только до начала ремонта"}
+		return o, nil
+	}
+	if _, err := tx.Exec(ctx, `
+UPDATE orders SET diagnosis_amount = $1, repair_amount = $2, price_confirmed = false
+WHERE id = $3`, diagnosis, repair, id); err != nil {
+		return Order{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Order{}, err
 	}
 	return s.OrderByID(ctx, id, true)
 }
 
 func (s *Store) ConfirmPrice(ctx context.Context, id string) (Order, error) {
+	if err := checkID(id); err != nil {
+		return Order{}, err
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Order{}, err
@@ -456,6 +543,9 @@ func (s *Store) ConfirmPrice(ctx context.Context, id string) (Order, error) {
 }
 
 func (s *Store) Reject(ctx context.Context, id string) (Order, error) {
+	if err := checkID(id); err != nil {
+		return Order{}, err
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Order{}, err
@@ -482,6 +572,9 @@ func (s *Store) Reject(ctx context.Context, id string) (Order, error) {
 }
 
 func (s *Store) AddMessage(ctx context.Context, id, author, body string) (Message, error) {
+	if err := checkID(id); err != nil {
+		return Message{}, err
+	}
 	body = strings.TrimSpace(body)
 	if body == "" {
 		return Message{}, InputError{Msg: "пустое сообщение не отправляется"}
@@ -505,6 +598,9 @@ func (s *Store) AddMessage(ctx context.Context, id, author, body string) (Messag
 }
 
 func (s *Store) Messages(ctx context.Context, id string) ([]Message, error) {
+	if err := checkID(id); err != nil {
+		return nil, err
+	}
 	rows, err := s.pool.Query(ctx, `SELECT id::text, author, body, created_at FROM messages WHERE order_id = $1 ORDER BY created_at`, id)
 	if err != nil {
 		return nil, err
@@ -575,6 +671,9 @@ func (s *Store) SaveSessionSecret(ctx context.Context, secret string) error {
 }
 
 func (s *Store) PhoneDigits(ctx context.Context, id string) (string, error) {
+	if err := checkID(id); err != nil {
+		return "", err
+	}
 	var digits string
 	err := s.pool.QueryRow(ctx, `SELECT phone_digits FROM orders WHERE id = $1`, id).Scan(&digits)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -589,6 +688,9 @@ func (s *Store) SetLogo(ctx context.Context, path string) error {
 }
 
 func (s *Store) SetPhoto(ctx context.Context, id, path string) error {
+	if err := checkID(id); err != nil {
+		return err
+	}
 	tag, err := s.pool.Exec(ctx, `UPDATE orders SET photo_path = $1 WHERE id = $2`, path, id)
 	if err != nil {
 		return err
@@ -600,11 +702,29 @@ func (s *Store) SetPhoto(ctx context.Context, id, path string) error {
 }
 
 func (s *Store) AddImage(ctx context.Context, kind, label, path string) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO site_images (id, kind, label, path) VALUES ($1,$2,$3,$4)`, uuid.NewString(), kind, strings.TrimSpace(label), path)
-	return err
+	if kind != "cover" && kind != "gallery" {
+		kind = "gallery"
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if kind == "cover" {
+		if _, err := tx.Exec(ctx, `UPDATE site_images SET kind = 'gallery' WHERE kind = 'cover'`); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO site_images (id, kind, label, path) VALUES ($1,$2,$3,$4)`, uuid.NewString(), kind, strings.TrimSpace(label), path); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *Store) DeleteImage(ctx context.Context, id string) error {
+	if err := checkID(id); err != nil {
+		return err
+	}
 	_, err := s.pool.Exec(ctx, `DELETE FROM site_images WHERE id = $1`, id)
 	return err
 }
@@ -617,7 +737,7 @@ type SiteImage struct {
 }
 
 func (s *Store) Images(ctx context.Context) ([]SiteImage, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id::text, kind, label, path FROM site_images ORDER BY sort, created_at`)
+	rows, err := s.pool.Query(ctx, `SELECT id::text, kind, label, path FROM site_images ORDER BY created_at DESC, id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -647,6 +767,9 @@ func (s *Store) AddReview(ctx context.Context, name, body string, stars int) (Re
 }
 
 func (s *Store) PublishReview(ctx context.Context, id string, published bool) error {
+	if err := checkID(id); err != nil {
+		return err
+	}
 	if published {
 		var name, body string
 		var stars int
@@ -691,6 +814,76 @@ func (s *Store) Reviews(ctx context.Context, onlyPublished bool) ([]Review, erro
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// maxAmount — верх столбца integer в Postgres. Большее значение база отвергает, и API отвечал 500.
+const maxAmount = 1<<31 - 1
+
+const listFilter = `
+($1 = '' OR client_name ILIKE '%' || $1 || '%' OR model ILIKE '%' || $1 || '%'
+   OR ($2 <> '' AND public_number = $2)
+   OR ($3 <> '' AND phone_digits LIKE '%' || $3 || '%'))
+AND ($4 = '' OR status = $4)`
+
+func checkAmounts(diagnosis, repair int) error {
+	if diagnosis < 0 || repair < 0 {
+		return InputError{Msg: "сумма не может быть отрицательной"}
+	}
+	if diagnosis > maxAmount || repair > maxAmount {
+		return InputError{Msg: "сумма слишком большая"}
+	}
+	return nil
+}
+
+func checkID(id string) error {
+	if _, err := uuid.Parse(id); err != nil {
+		return InputError{Msg: "некорректный идентификатор"}
+	}
+	return nil
+}
+
+func clampPage(limit, offset int) (int, int) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return limit, offset
+}
+
+// phoneSearchDigits приводит запрос мастера к тем же 10 цифрам, что лежат в phone_digits.
+// Полный номер с 7 или 8 впереди срезается. Короткий запрос, начатый с +7 или 8, тоже:
+// «+7 918» ищет 918, а не 7918. Шестизначный номер заказа без плюса не трогаем.
+func phoneSearchDigits(raw string) string {
+	digits := digitsOnly(raw)
+	if digits == "" {
+		return ""
+	}
+	if len(digits) == 11 && (digits[0] == '7' || digits[0] == '8') {
+		return digits[1:]
+	}
+	if len(digits) == 6 && !strings.Contains(raw, "+") {
+		return digits
+	}
+	if len(digits) > 1 && len(digits) < 11 && (digits[0] == '7' || digits[0] == '8') && partialCountryPrefix(raw) {
+		return digits[1:]
+	}
+	return digits
+}
+
+func partialCountryPrefix(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	if strings.HasPrefix(s, "+") {
+		return true
+	}
+	return s[0] == '8'
 }
 
 func digitsOnly(s string) string {
