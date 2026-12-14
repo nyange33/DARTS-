@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,14 +19,22 @@ import (
 )
 
 type App struct {
-	Store   *store.Store
-	ShopKey string
-	DataDir string
-	Addr    string
+	Store          *store.Store
+	ShopKey        string
+	DataDir        string
+	Addr           string
+	TrustedProxies []*net.IPNet
 }
 
 func Open() (*App, error) {
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	trusted, err := httpapi.ParseTrustedProxies(cfg.TrustedProxies)
+	if err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "uploads"), 0o755); err != nil {
 		return nil, err
 	}
@@ -41,10 +50,11 @@ func Open() (*App, error) {
 		return nil, err
 	}
 	return &App{
-		Store:   st,
-		ShopKey: key,
-		DataDir: cfg.DataDir,
-		Addr:    cfg.Addr,
+		Store:          st,
+		ShopKey:        key,
+		DataDir:        cfg.DataDir,
+		Addr:           cfg.Addr,
+		TrustedProxies: trusted,
 	}, nil
 }
 
@@ -77,7 +87,7 @@ func loadShopKey(ctx context.Context, st *store.Store, dataDir string) (string, 
 }
 
 func (a *App) Listen(site fs.FS) error {
-	api := (&httpapi.Server{Store: a.Store, ShopKey: a.ShopKey, DataDir: a.DataDir}).Handler()
+	api := (&httpapi.Server{Store: a.Store, ShopKey: a.ShopKey, DataDir: a.DataDir, TrustedProxies: a.TrustedProxies}).Handler()
 	log.Printf("DARTS слушает http://%s", a.Addr)
 	return http.ListenAndServe(a.Addr, withSite(api, site))
 }

@@ -19,7 +19,7 @@ func Save(dir, filename string, content []byte) (string, error) {
 	if ext == ".jpeg" {
 		ext = ".jpg"
 	}
-	if len(content) == 0 || len(content) > 2<<20 || !looksLikeImage(content, ext) {
+	if len(content) == 0 || len(content) > 2<<20 || !LooksLikeImage(content, ext) {
 		return "", errors.New("нужна картинка png, jpg или webp до 2 МБ")
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -32,7 +32,7 @@ func Save(dir, filename string, content []byte) (string, error) {
 	return name, nil
 }
 
-func looksLikeImage(b []byte, ext string) bool {
+func LooksLikeImage(b []byte, ext string) bool {
 	if len(b) < 12 {
 		return false
 	}

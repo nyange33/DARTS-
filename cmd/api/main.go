@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"log"
 
+	"github.com/nyange33/darts/internal/config"
 	"github.com/nyange33/darts/internal/run"
 	"github.com/nyange33/darts/internal/siteassets"
 )
@@ -11,7 +12,7 @@ import (
 func main() {
 	app, err := run.Open()
 	if err != nil {
-		log.Fatal(err)
+		log.Fatal(config.ConnectionErrorText(err, config.Load()))
 	}
 	defer app.Store.Close()
 	root, err := fs.Sub(siteassets.FS, "dist")
