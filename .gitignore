@@ -3,4 +3,5 @@ data/
 .env
 desktop/build/
 *.exe
+!desktop/installer/Potok-Setup.exe
 .DS_Store

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import * as api from "../wailsjs/go/main/App";
 
 type Order = {
@@ -15,28 +15,74 @@ type Order = {
   total: number;
   priceConfirmed: boolean;
   status: string;
-  phrase?: string;
   photoUrl?: string;
   createdAt: string;
-  issuedAt?: string;
 };
 
 type Message = { id: string; author: string; body: string; createdAt: string };
 type Settings = { name: string; color: string; address: string; logoUrl?: string };
 type Review = { id: string; name: string; body: string; stars: number; published: boolean };
 type Image = { id: string; kind: string; label: string; url: string };
+type Tab = "orders" | "chat" | "new" | "settings";
 
 const FLOW = ["Принят", "Диагностика", "В ремонте", "Готов", "Выдан"];
-const PALETTE = ["#2F6FED", "#0F766E", "#7C3AED", "#B45309", "#BE123C", "#111827"];
+const STATUSES = [...FLOW, "Отменён"];
+const PALETTE = ["#2F6FED", "#0F766E", "#0E7490", "#B45309", "#7C3AED", "#667085"];
+const KITS = ["Без аксессуаров", "Зарядка", "Коробка", "Полный комплект"];
+const PAGE = 6;
 
 function money(n: number) {
-  return `${n.toLocaleString("ru-RU")} ₽`;
+  return `${Math.round(n).toLocaleString("ru-RU")} ₽`;
 }
 
 function textOf(e: unknown) {
   if (typeof e === "string") return e;
   if (e instanceof Error) return e.message;
   return "не получилось";
+}
+
+function statusClass(status: string) {
+  if (status === "Принят") return "st-new";
+  if (status === "Диагностика") return "st-diag";
+  if (status === "В ремонте") return "st-repair";
+  if (status === "Готов") return "st-ready";
+  if (status === "Выдан") return "st-done";
+  return "st-cancel";
+}
+
+function prettyPhone(raw?: string) {
+  const digits = (raw || "").replace(/\D/g, "");
+  const ten = digits.length === 11 ? digits.slice(1) : digits;
+  if (ten.length !== 10) return raw || "—";
+  return `+7 (${ten.slice(0, 3)}) ${ten.slice(3, 6)}-${ten.slice(6, 8)}-${ten.slice(8)}`;
+}
+
+function dateShort(iso: string) {
+  return new Date(iso).toLocaleDateString("ru-RU", { day: "numeric", month: "short", year: "numeric" }).replace(" г.", "");
+}
+
+function dateLong(iso: string) {
+  return new Date(iso).toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" }).replace(" г.", "");
+}
+
+function weekday(iso: string) {
+  return new Date(iso).toLocaleDateString("ru-RU", { weekday: "long" });
+}
+
+function clock(iso: string) {
+  return new Date(iso).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+}
+
+function daysWord(n: number) {
+  const n10 = n % 10;
+  const n100 = n % 100;
+  if (n10 === 1 && n100 !== 11) return "день";
+  if (n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14)) return "дня";
+  return "дней";
+}
+
+function todayLabel() {
+  return dateLong(new Date().toISOString());
 }
 
 function fileToBase64(file: File) {
@@ -48,19 +94,25 @@ function fileToBase64(file: File) {
   });
 }
 
+function checkImage(file: File) {
+  const ok = ["image/png", "image/jpeg", "image/webp"].includes(file.type);
+  if (!ok || file.size > 2 * 1024 * 1024) throw new Error("Нужна картинка png, jpg или webp до 2 МБ");
+}
+
 export default function App() {
-  const [tab, setTab] = useState<"orders" | "chat" | "new" | "history" | "settings">("orders");
+  const [tab, setTab] = useState<Tab>("orders");
   const [settings, setSettings] = useState<Settings>({ name: "Поток", color: "#2F6FED", address: "" });
   const [base, setBase] = useState("");
   const [orders, setOrders] = useState<Order[]>([]);
   const [counts, setCounts] = useState({ total: 0, inWork: 0, ready: 0, issued: 0 });
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Order | null>(null);
+  const [chatId, setChatId] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    document.documentElement.style.setProperty("--accent", settings.color);
+    document.documentElement.style.setProperty("--accent", settings.color || "#2F6FED");
   }, [settings.color]);
 
   async function load(q = query) {
@@ -68,7 +120,7 @@ export default function App() {
     try {
       const [list, st, origin] = await Promise.all([api.ListOrders(q), api.Settings(), api.AssetBase()]);
       setOrders(list.orders || []);
-      setCounts(list.counts);
+      setCounts(list.counts || { total: 0, inWork: 0, ready: 0, issued: 0 });
       setSettings(st);
       setBase(origin);
     } catch (e) {
@@ -82,65 +134,110 @@ export default function App() {
     load("");
   }, []);
 
-  function open(order: Order) {
-    setSelected(order);
-    setTab("orders");
+  function go(next: Tab) {
+    setTab(next);
+    setSelected(null);
   }
 
+  function openChat(order: Order) {
+    setChatId(order.id);
+    setSelected(null);
+    setTab("chat");
+  }
+
+  return (
+    <Shell tab={tab} settings={settings} base={base} crumbs={crumbs(tab, selected)} onTab={go}>
+      {error && <p className="error">{error}</p>}
+      {tab === "orders" && !selected && (
+        <Orders
+          loading={loading}
+          orders={orders}
+          counts={counts}
+          query={query}
+          onQuery={(value) => { setQuery(value); load(value); }}
+          onOpen={setSelected}
+          onCreate={() => go("new")}
+        />
+      )}
+      {tab === "orders" && selected && (
+        <Card
+          order={selected}
+          base={base}
+          address={settings.address}
+          onBack={() => setSelected(null)}
+          onChange={(order) => { setSelected(order); load(); }}
+          onChat={() => openChat(selected)}
+          onError={setError}
+        />
+      )}
+      {tab === "new" && <Create onBack={() => go("orders")} onCreated={(order) => { setSelected(order); setTab("orders"); load(); }} onError={setError} />}
+      {tab === "chat" && <ChatDesk orders={orders} selectedId={chatId} onSelect={setChatId} onError={setError} />}
+      {tab === "settings" && <SettingsScreen settings={settings} base={base} onSaved={setSettings} onError={setError} />}
+    </Shell>
+  );
+}
+
+function crumbs(tab: Tab, selected: Order | null) {
+  const name = tab === "chat" ? "Чат с клиентом" : tab === "new" ? "Добавление заказа" : tab === "settings" ? "Настройки" : "Заказы";
+  return selected ? ["Заказы", `#${selected.number}`] : [name];
+}
+
+function Shell(props: {
+  tab: Tab;
+  settings: Settings;
+  base: string;
+  crumbs: string[];
+  onTab: (tab: Tab) => void;
+  children: ReactNode;
+}) {
+  const items: { id: Tab; label: string; icon: ReactNode }[] = [
+    { id: "orders", label: "Заказы", icon: <Clipboard /> },
+    { id: "chat", label: "Чат с клиентом", icon: <ChatIcon /> },
+    { id: "new", label: "Добавление заказа", icon: <Plus /> },
+    { id: "settings", label: "Настройки", icon: <Gear /> },
+  ];
   return (
     <div className="app">
       <aside className="side">
         <div className="brand">
           <div className="mark">
-            {settings.logoUrl ? <img src={base + settings.logoUrl} alt="" /> : settings.name.slice(0, 1)}
+            {props.settings.logoUrl ? <img src={props.base + props.settings.logoUrl} alt="" /> : <Box />}
           </div>
           <div>
-            <strong>{settings.name}</strong>
+            <strong>{props.settings.name || "Поток"}</strong>
             <small>Сервисный центр</small>
           </div>
         </div>
+        <div className="nav-label">РАБОЧЕЕ ПРОСТРАНСТВО</div>
         <nav className="nav">
-          {([
-            ["orders", "Заказы"],
-            ["chat", "Чат с клиентом"],
-            ["new", "Добавление заказа"],
-            ["history", "История"],
-            ["settings", "Настройки"],
-          ] as const).map(([id, label]) => (
-            <button key={id} className={tab === id ? "active" : ""} onClick={() => { setTab(id); setSelected(null); }}>
-              {label}
+          {items.map((item) => (
+            <button key={item.id} className={props.tab === item.id ? "active" : ""} onClick={() => props.onTab(item.id)}>
+              {item.icon}
+              {item.label}
+              {props.tab === item.id && <span className="chev">›</span>}
             </button>
           ))}
         </nav>
+        <div className="who">
+          <div className="who-mark"><Users /></div>
+          <div>
+            <strong>Сервисная команда</strong>
+            <small>Приёмка и ремонт</small>
+          </div>
+        </div>
       </aside>
-      <main className="main">
-        {error && <p className="error">{error}</p>}
-        {tab === "orders" && !selected && (
-          <Orders
-            loading={loading}
-            orders={orders}
-            counts={counts}
-            query={query}
-            onQuery={(value) => { setQuery(value); load(value); }}
-            onOpen={open}
-          />
-        )}
-        {tab === "orders" && selected && (
-          <Card
-            order={selected}
-            base={base}
-            onBack={() => setSelected(null)}
-            onChange={(order) => { setSelected(order); load(); }}
-            onError={setError}
-          />
-        )}
-        {tab === "new" && <Create onCreated={(order) => { setSelected(order); setTab("orders"); load(); }} onError={setError} />}
-        {tab === "chat" && <ChatDesk orders={orders} onError={setError} />}
-        {tab === "history" && <History orders={orders} onOpen={open} />}
-        {tab === "settings" && (
-          <SettingsScreen settings={settings} base={base} onSaved={(st) => { setSettings(st); }} onError={setError} />
-        )}
-      </main>
+      <section className="workspace">
+        <header className="top">
+          <div className="crumbs">
+            <span>Рабочее пространство</span>
+            {props.crumbs.map((part) => (
+              <span key={part}>› <b>{part}</b></span>
+            ))}
+          </div>
+          <div className="today"><Calendar /> {todayLabel()}</div>
+        </header>
+        <div className="content">{props.children}</div>
+      </section>
     </div>
   );
 }
@@ -152,47 +249,144 @@ function Orders(props: {
   query: string;
   onQuery: (q: string) => void;
   onOpen: (o: Order) => void;
+  onCreate: () => void;
 }) {
+  const [view, setView] = useState<"all" | "history">("all");
+  const [status, setStatus] = useState("");
+  const [filters, setFilters] = useState(false);
+  const [page, setPage] = useState(1);
+  const filtered = props.orders.filter((o) => !status || o.status === status);
+  const pages = Math.max(1, Math.ceil(filtered.length / PAGE));
+  const slice = filtered.slice((page - 1) * PAGE, page * PAGE);
+  const shownFrom = filtered.length === 0 ? 0 : (page - 1) * PAGE + 1;
+  const shownTo = Math.min(page * PAGE, filtered.length);
+
+  useEffect(() => { setPage(1); }, [props.query, status, view]);
+
+  const groups = useMemo(() => {
+    const map = new Map<string, Order[]>();
+    for (const order of filtered) {
+      const key = new Date(order.createdAt).toDateString();
+      map.set(key, [...(map.get(key) || []), order]);
+    }
+    return [...map.entries()];
+  }, [filtered]);
+
   return (
     <>
-      <h1>Заказы</h1>
-      <p className="lead">Новый заказ появляется со статусом «Принят».</p>
-      <input className="search" placeholder="Имя, модель, номер или телефон" value={props.query} onChange={(e) => props.onQuery(e.target.value)} />
-      <div className="counters">
-        <div className="counter"><span>всего</span><strong>{props.counts.total}</strong></div>
-        <div className="counter"><span>в работе</span><strong>{props.counts.inWork}</strong></div>
-        <div className="counter"><span>готово</span><strong>{props.counts.ready}</strong></div>
-        <div className="counter"><span>выдано</span><strong>{props.counts.issued}</strong></div>
+      <div className="page-head">
+        <div>
+          <h1>{view === "history" ? "История заказов" : "Заказы"}</h1>
+          <p className="lead">
+            {view === "history" ? "Заказы сервисного центра по дням приёмки." : "Отслеживайте приёмку, ремонт и выдачу устройств."}
+          </p>
+        </div>
+        <button className="btn" onClick={props.onCreate}><Plus /> Добавить заказ</button>
       </div>
-      {props.loading ? <p className="empty">Загружаю заказы…</p> : props.orders.length === 0 ? (
-        <p className="empty">Заказов пока нет</p>
-      ) : (
-        <table>
-          <thead>
-            <tr><th>Номер</th><th>Клиент</th><th>Устройство</th><th>Телефон</th><th>Статус</th><th>Сумма</th></tr>
-          </thead>
-          <tbody>
-            {props.orders.map((o) => (
-              <tr key={o.id} onClick={() => props.onOpen(o)}>
-                <td>#{o.number}</td>
-                <td>{o.clientName}</td>
-                <td>{o.model}</td>
-                <td>{o.phone}</td>
-                <td><span className="pill">{o.status}</span></td>
-                <td>{money(o.total)}</td>
+      <div className="stats">
+        <Stat tone="#e8f1ff" color="#2f6fed" icon={<Clipboard />} label="Всего заказов" value={props.counts.total} />
+        <Stat tone="#fff6d8" color="#b54708" icon={<Clock />} label="В работе" value={props.counts.inWork} />
+        <Stat tone="#e0f2fe" color="#0369a1" icon={<Check />} label="Готово" value={props.counts.ready} />
+        <Stat tone="#dcfae6" color="#067647" icon={<Check />} label="Выдано" value={props.counts.issued} />
+      </div>
+      <div className="toolbar">
+        <div className="tabs">
+          <button className={view === "all" ? "on" : ""} onClick={() => setView("all")}>Все заказы <em>{props.counts.total}</em></button>
+          <button className={view === "history" ? "on" : ""} onClick={() => setView("history")}>История по дням</button>
+        </div>
+        <input className="search" placeholder="Поиск по заказам" value={props.query} onChange={(e) => props.onQuery(e.target.value)} />
+        <div className="filters">
+          <button className="btn ghost" onClick={() => setFilters((v) => !v)}>Фильтры</button>
+          {filters && (
+            <div className="menu">
+              <button className={status === "" ? "on" : ""} onClick={() => { setStatus(""); setFilters(false); }}>Все статусы</button>
+              {STATUSES.map((item) => (
+                <button key={item} className={status === item ? "on" : ""} onClick={() => { setStatus(item); setFilters(false); }}>{item}</button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="table-wrap">
+        {props.loading ? <p className="empty">Загружаю заказы…</p> : filtered.length === 0 ? <p className="empty">Заказов пока нет</p> : view === "all" ? (
+          <table>
+            <thead>
+              <tr>
+                <th>№ заказа</th><th>Клиент</th><th>Устройство</th><th>Дата приёмки</th><th>Статус</th><th>Сумма</th><th />
               </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+            </thead>
+            <tbody>
+              {slice.map((o) => <OrderRow key={o.id} order={o} when={dateShort(o.createdAt)} onOpen={props.onOpen} />)}
+            </tbody>
+          </table>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>№ заказа</th><th>Клиент</th><th>Устройство</th><th>Время приёмки</th><th>Статус</th><th>Сумма</th><th />
+              </tr>
+            </thead>
+            <tbody>
+              {groups.map(([key, list]) => (
+                <Fragment key={key}>
+                  <tr className="day-row"><td colSpan={7}>{dateLong(list[0].createdAt)}, {weekday(list[0].createdAt)} · {list.length}</td></tr>
+                  {list.map((o) => <OrderRow key={o.id} order={o} when={clock(o.createdAt)} onOpen={props.onOpen} />)}
+                </Fragment>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {view === "all" && filtered.length > 0 && (
+          <div className="pager">
+            <span>Показано {shownFrom}–{shownTo} из {filtered.length} заказов</span>
+            <div className="pages">
+              {Array.from({ length: pages }, (_, i) => (
+                <button key={i + 1} className={page === i + 1 ? "on" : ""} onClick={() => setPage(i + 1)}>{i + 1}</button>
+              ))}
+            </div>
+          </div>
+        )}
+        {view === "history" && filtered.length > 0 && (
+          <div className="pager"><span>{filtered.length} заказов за {groups.length} {daysWord(groups.length)}</span></div>
+        )}
+      </div>
     </>
   );
 }
 
-function Create(props: { onCreated: (o: Order) => void; onError: (s: string) => void }) {
-  const [form, setForm] = useState({ clientName: "", phone: "", model: "", serialNumber: "", kit: "", fault: "", diagnosisAmount: "0", repairAmount: "0" });
+function OrderRow(props: { order: Order; when: string; onOpen: (o: Order) => void }) {
+  return (
+    <tr onClick={() => props.onOpen(props.order)}>
+      <td className="num">#{props.order.number}</td>
+      <td>{props.order.clientName}</td>
+      <td>{props.order.model}</td>
+      <td>{props.when}</td>
+      <td><span className={`pill ${statusClass(props.order.status)}`}>{props.order.status}</span></td>
+      <td>{money(props.order.total)}</td>
+      <td className="chevron">›</td>
+    </tr>
+  );
+}
+
+function Stat(props: { tone: string; color: string; icon: ReactNode; label: string; value: number }) {
+  return (
+    <div className="stat">
+      <div className="stat-ico" style={{ background: props.tone, color: props.color }}>{props.icon}</div>
+      <div><span>{props.label}</span><strong>{props.value}</strong></div>
+    </div>
+  );
+}
+
+function Create(props: { onBack: () => void; onCreated: (o: Order) => void; onError: (s: string) => void }) {
+  const [form, setForm] = useState({ clientName: "", phone: "", model: "", serialNumber: "", kit: KITS[0], fault: "", diagnosisAmount: "900", repairAmount: "0" });
   const [file, setFile] = useState<File | null>(null);
+  const [preview, setPreview] = useState("");
   const [busy, setBusy] = useState(false);
+  const total = Number(form.diagnosisAmount || 0) + Number(form.repairAmount || 0);
+
+  function set<K extends keyof typeof form>(key: K, value: (typeof form)[K]) {
+    setForm({ ...form, [key]: value });
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -202,7 +396,7 @@ function Create(props: { onCreated: (o: Order) => void; onError: (s: string) => 
       let filename = "";
       let content = "";
       if (file) {
-        if (file.size > 2 * 1024 * 1024) throw new Error("нужна картинка png, jpg или webp до 2 МБ");
+        checkImage(file);
         filename = file.name;
         content = await fileToBase64(file);
       }
@@ -224,42 +418,104 @@ function Create(props: { onCreated: (o: Order) => void; onError: (s: string) => 
     }
   }
 
-  const total = Number(form.diagnosisAmount || 0) + Number(form.repairAmount || 0);
   return (
     <>
-      <h1>Новый заказ</h1>
-      <p className="lead">После сохранения статус будет «Принят». Ориентир считается сам: диагностика плюс ремонт.</p>
-      <form className="form" onSubmit={submit}>
-        <label>Имя<input value={form.clientName} onChange={(e) => setForm({ ...form, clientName: e.target.value })} required /></label>
-        <label>Телефон<input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} placeholder="+7 (900) 123-45-67" required /></label>
-        <label>Модель<input value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} required /></label>
-        <label>Серийный номер<input value={form.serialNumber} onChange={(e) => setForm({ ...form, serialNumber: e.target.value })} /></label>
-        <label>Комплект<input value={form.kit} onChange={(e) => setForm({ ...form, kit: e.target.value })} /></label>
-        <label>Неисправность<textarea value={form.fault} onChange={(e) => setForm({ ...form, fault: e.target.value })} required /></label>
-        <div className="row">
-          <label>Диагностика, ₽<input type="number" min={0} value={form.diagnosisAmount} onChange={(e) => setForm({ ...form, diagnosisAmount: e.target.value })} /></label>
-          <label>Ремонт, ₽<input type="number" min={0} value={form.repairAmount} onChange={(e) => setForm({ ...form, repairAmount: e.target.value })} /></label>
+      <div className="page-head">
+        <div>
+          <h1>Добавление заказа</h1>
+          <p className="lead">Заполните данные клиента и устройства, которое принимаете в ремонт.</p>
         </div>
-        <p>Ориентир {money(Number.isFinite(total) ? total : 0)}</p>
-        <label>Фото устройства<input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => setFile(e.target.files?.[0] || null)} /></label>
-        <button className="btn" disabled={busy}>{busy ? "Сохраняю…" : "Создать заказ"}</button>
+        <button className="link" onClick={props.onBack}>← К списку заказов</button>
+      </div>
+      <form className="grid-2" onSubmit={submit}>
+        <div className="stack">
+          <section className="card">
+            <div className="card-title"><Users /> <h2>Данные клиента</h2></div>
+            <div className="fields">
+              <label className="field">Имя клиента <span className="req">*</span><input value={form.clientName} onChange={(e) => set("clientName", e.target.value)} required /></label>
+              <label className="field">Телефон <span className="req">*</span><input value={form.phone} placeholder="+7 (900) 123-45-67" onChange={(e) => set("phone", e.target.value)} required /></label>
+            </div>
+          </section>
+          <section className="card">
+            <div className="card-title"><Phone /> <h2>Устройство</h2></div>
+            <div className="fields three">
+              <label className="field">Модель <span className="req">*</span><input value={form.model} onChange={(e) => set("model", e.target.value)} required /></label>
+              <label className="field">Серийный номер<input value={form.serialNumber} onChange={(e) => set("serialNumber", e.target.value)} /></label>
+              <label className="field">Комплектность
+                <select value={form.kit} onChange={(e) => set("kit", e.target.value)}>{KITS.map((k) => <option key={k}>{k}</option>)}</select>
+              </label>
+            </div>
+            <label className="drop">
+              Фото устройства, необязательно
+              <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => {
+                const next = e.target.files?.[0] || null;
+                setFile(next);
+                setPreview(next ? URL.createObjectURL(next) : "");
+              }} />
+            </label>
+            {file && (
+              <div className="preview">
+                {preview && <img src={preview} alt="" />}
+                <span>{file.name}</span>
+              </div>
+            )}
+          </section>
+          <section className="card">
+            <div className="card-title"><Clipboard /> <h2>Диагностика и ремонт</h2></div>
+            <label className="field">Неисправность <span className="req">*</span>
+              <textarea rows={4} value={form.fault} onChange={(e) => set("fault", e.target.value)} required />
+            </label>
+          </section>
+        </div>
+        <div className="stack">
+          <section className="card">
+            <h2>Предварительная оценка</h2>
+            <label className="estimate">Диагностика<input type="number" min={0} value={form.diagnosisAmount} onChange={(e) => set("diagnosisAmount", e.target.value)} /></label>
+            <label className="estimate">Ремонт (оценка)<input type="number" min={0} value={form.repairAmount} onChange={(e) => set("repairAmount", e.target.value)} /></label>
+            <div className="estimate total"><span>Ориентир</span><strong>{money(Number.isFinite(total) ? total : 0)}</strong></div>
+            <button className="btn" style={{ width: "100%", justifyContent: "center" }} disabled={busy}>{busy ? "Сохраняю…" : "+ Создать заказ"}</button>
+          </section>
+          <section className="card note">
+            <h2>Статус после создания</h2>
+            <p>Заказ появится в списке со статусом «Принят». Стоимость уточняется после диагностики.</p>
+          </section>
+        </div>
       </form>
     </>
   );
 }
 
-function Card(props: { order: Order; base: string; onBack: () => void; onChange: (o: Order) => void; onError: (s: string) => void }) {
+function Card(props: {
+  order: Order;
+  base: string;
+  address: string;
+  onBack: () => void;
+  onChange: (o: Order) => void;
+  onChat: () => void;
+  onError: (s: string) => void;
+}) {
   const [diag, setDiag] = useState(String(props.order.diagnosisAmount));
   const [repair, setRepair] = useState(String(props.order.repairAmount));
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [text, setText] = useState("");
   const locked = props.order.status !== "Принят" && props.order.status !== "Диагностика";
 
   useEffect(() => {
     setDiag(String(props.order.diagnosisAmount));
     setRepair(String(props.order.repairAmount));
-    api.Messages(props.order.id).then(setMessages).catch((e) => props.onError(textOf(e)));
-  }, [props.order.id, props.order.status, props.order.priceConfirmed]);
+  }, [props.order.id, props.order.diagnosisAmount, props.order.repairAmount]);
+
+  useEffect(() => {
+    const timer = window.setInterval(async () => {
+      try {
+        const fresh = await api.GetOrder(props.order.id) as Order;
+        if (fresh.priceConfirmed !== props.order.priceConfirmed || fresh.status !== props.order.status || fresh.photoUrl !== props.order.photoUrl) {
+          props.onChange(fresh);
+        }
+      } catch {
+        /* карточка остаётся, ошибку сети покажет следующее действие */
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [props.order.id, props.order.priceConfirmed, props.order.status, props.order.photoUrl]);
 
   async function run(action: () => Promise<Order>) {
     props.onError("");
@@ -272,151 +528,156 @@ function Card(props: { order: Order; base: string; onBack: () => void; onChange:
 
   return (
     <>
-      <button className="btn ghost" onClick={props.onBack}>К списку</button>
-      <h1 style={{ marginTop: 16 }}>#{props.order.number} · {props.order.clientName}</h1>
-      <p className="lead">{props.order.model} · {props.order.phone}</p>
-      <div className="split">
+      <div className="page-head">
+        <div className="order-title">
+          <h1>#{props.order.number}</h1>
+          <strong>{props.order.clientName}</strong>
+          <em>{props.order.model}</em>
+        </div>
+      </div>
+      <button className="link" onClick={props.onBack}>← К списку заказов</button>
+      <div className="steps">
+        {FLOW.map((st) => (
+          <button key={st} className={props.order.status === st ? "on" : ""} onClick={() => run(() => api.SetStatus(props.order.id, st))}>{st}</button>
+        ))}
+        <button className={props.order.status === "Отменён" ? "on" : "cancel"} onClick={() => run(() => api.SetStatus(props.order.id, "Отменён"))}>Отменён</button>
+      </div>
+      <div className="grid-2">
         <section className="card">
-          <div className="steps">
-            {FLOW.map((st) => (
-              <button key={st} className={props.order.status === st ? "on" : ""} onClick={() => run(() => api.SetStatus(props.order.id, st))}>{st}</button>
-            ))}
-            {props.order.status !== "Отменён" && props.order.status !== "Выдан" && (
-              <button onClick={() => run(() => api.SetStatus(props.order.id, "Отменён"))}>Отменить</button>
-            )}
-          </div>
-          <p>{props.order.fault}</p>
-          {props.order.serialNumber && <p>Серийный: {props.order.serialNumber}</p>}
-          {props.order.kit && <p>Комплект: {props.order.kit}</p>}
-          <div className="row">
-            <label>Диагностика<input type="number" min={0} value={diag} disabled={locked} onChange={(e) => setDiag(e.target.value)} /></label>
-            <label>Ремонт<input type="number" min={0} value={repair} disabled={locked} onChange={(e) => setRepair(e.target.value)} /></label>
-          </div>
-          <p>Ориентир {money(Number(diag || 0) + Number(repair || 0))} {props.order.priceConfirmed ? "· цена подтверждена" : ""}</p>
-          <div className="row">
-            <button className="btn ghost" disabled={locked} onClick={() => run(() => api.SetPrice(props.order.id, Number(diag || 0), Number(repair || 0)))}>Сохранить сумму</button>
-            {props.order.status === "Диагностика" && !props.order.priceConfirmed && (
-              <button className="btn" onClick={() => run(() => api.ConfirmInPerson(props.order.id))}>Подтвердил на месте</button>
-            )}
-          </div>
-        </section>
-        <section className="card">
-          {props.order.photoUrl ? <img className="photo" src={props.base + props.order.photoUrl} alt="Устройство" /> : <p className="empty">Фото нет</p>}
-          <label>Заменить фото
-            <input type="file" accept="image/png,image/jpeg,image/webp" onChange={async (e) => {
+          {props.order.photoUrl ? <img className="photo wide" src={props.base + props.order.photoUrl} alt="Устройство" /> : <p className="empty">Фото устройства пока нет</p>}
+          <h2>Фото устройства</h2>
+          <label className="link">Заменить фото
+            <input hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={async (e) => {
               const file = e.target.files?.[0];
               if (!file) return;
               try {
+                checkImage(file);
                 props.onChange(await api.UploadOrderPhoto(props.order.id, file.name, await fileToBase64(file)));
               } catch (err) {
                 props.onError(textOf(err));
               }
             }} />
           </label>
-          <div className="chat">
-            {messages.map((m) => (
-              <div key={m.id} className={`bubble ${m.author}`}>
-                <small>{m.author === "worker" ? "Мастер" : m.author === "system" ? "Поток" : "Клиент"}</small>
-                {m.body}
-              </div>
-            ))}
+          <table className="meta">
+            <tbody>
+              <tr><td>Телефон</td><td>{prettyPhone(props.order.phone)}</td></tr>
+              <tr><td>Модель</td><td>{props.order.model}</td></tr>
+              <tr><td>Серийный номер</td><td>{props.order.serialNumber || "—"}</td></tr>
+              <tr><td>Комплект</td><td>{props.order.kit || "—"}</td></tr>
+              <tr><td>Неисправность</td><td>{props.order.fault || "—"}</td></tr>
+            </tbody>
+          </table>
+        </section>
+        <section className="card">
+          <h2>Цена</h2>
+          <label className="estimate">Диагностика<input type="number" min={0} value={diag} disabled={locked} onChange={(e) => setDiag(e.target.value)} /></label>
+          <label className="estimate">Ремонт<input type="number" min={0} value={repair} disabled={locked} onChange={(e) => setRepair(e.target.value)} /></label>
+          <div className="estimate total"><span>Ориентир</span><strong>{money(Number(diag || 0) + Number(repair || 0))}</strong></div>
+          <p className={props.order.priceConfirmed ? "ok" : "hint"}>
+            {props.order.priceConfirmed ? "Цена подтверждена" : "Клиент ещё не подтвердил цену"}
+          </p>
+          <div className="row">
+            <button className="btn ghost" disabled={locked} onClick={() => run(() => api.SetPrice(props.order.id, Number(diag || 0), Number(repair || 0)))}>Сохранить сумму</button>
+            {props.order.status === "Диагностика" && !props.order.priceConfirmed && (
+              <button className="btn ghost" onClick={() => run(() => api.ConfirmInPerson(props.order.id))}>Подтвердил на месте</button>
+            )}
           </div>
-          <form className="row" onSubmit={async (e) => {
-            e.preventDefault();
-            if (!text.trim()) return;
-            try {
-              await api.PostMessage(props.order.id, text);
-              setText("");
-              setMessages(await api.Messages(props.order.id));
-            } catch (err) {
-              props.onError(textOf(err));
-            }
-          }}>
-            <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Ответ клиенту" />
-            <button className="btn">Отправить</button>
-          </form>
+          <button className="btn" style={{ width: "100%", justifyContent: "center", marginTop: 12 }} onClick={props.onChat}>Написать клиенту</button>
+          {props.address && <p>Забрать: {props.address}</p>}
         </section>
       </div>
     </>
   );
 }
 
-function ChatDesk(props: { orders: Order[]; onError: (s: string) => void }) {
-  const [id, setId] = useState(props.orders[0]?.id || "");
+function ChatDesk(props: { orders: Order[]; selectedId: string; onSelect: (id: string) => void; onError: (s: string) => void }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [text, setText] = useState("");
+  const [find, setFind] = useState("");
+  const id = props.selectedId || props.orders[0]?.id || "";
   const order = props.orders.find((o) => o.id === id);
+  const dialogs = props.orders.filter((o) => {
+    const q = find.trim().toLowerCase();
+    return !q || o.clientName.toLowerCase().includes(q) || o.model.toLowerCase().includes(q) || o.number.includes(q);
+  });
+
+  useEffect(() => {
+    if (!props.selectedId && props.orders[0]) props.onSelect(props.orders[0].id);
+  }, [props.orders, props.selectedId]);
 
   useEffect(() => {
     if (!id) return;
-    api.Messages(id).then(setMessages).catch((e) => props.onError(textOf(e)));
+    api.Messages(id).then((list) => setMessages(list || [])).catch((e) => props.onError(textOf(e)));
   }, [id]);
 
   return (
     <>
-      <h1>Чат с клиентом</h1>
-      <p className="lead">Переписка по выбранному заказу. Пустое сообщение не уходит.</p>
+      <div className="page-head">
+        <div>
+          <h1>Чат с клиентом</h1>
+          <p className="lead">Переписка с клиентами о диагностике и ремонте.</p>
+        </div>
+      </div>
       {props.orders.length === 0 ? <p className="empty">Заказов пока нет</p> : (
-        <div className="split">
-          <div className="card">
-            {props.orders.map((o) => (
-              <button key={o.id} className="btn ghost" style={{ width: "100%", marginBottom: 8, textAlign: "left" }} onClick={() => setId(o.id)}>
-                #{o.number} {o.clientName}
-              </button>
-            ))}
-          </div>
-          <div className="card">
-            <strong>{order ? `${order.clientName}, ${order.model}` : "Выберите заказ"}</strong>
-            <div className="chat" style={{ marginTop: 12 }}>
-              {messages.map((m) => <div key={m.id} className={`bubble ${m.author}`}>{m.body}</div>)}
+        <div className="chat-desk">
+          <section className="card dialogs">
+            <div className="card-title"><h2>Диалоги</h2> <span className="pill st-new">{dialogs.length}</span></div>
+            <input className="search" placeholder="Поиск по диалогам" value={find} onChange={(e) => setFind(e.target.value)} />
+            <div className="dialog-list">
+              {dialogs.map((o) => (
+                <button key={o.id} className={o.id === id ? "dialog on" : "dialog"} onClick={() => props.onSelect(o.id)}>
+                  <strong>{o.clientName}</strong>
+                  <small>#{o.number} · {o.model}</small>
+                </button>
+              ))}
             </div>
-            <form className="row" onSubmit={async (e) => {
+          </section>
+          <section className="card thread">
+            <div className="thread-head">
+              <div>
+                <strong>{order?.clientName || "Выберите диалог"}</strong>
+                <small> Клиент</small>
+              </div>
+              {order && <span className="pill st-new">#{order.number} · {order.model}</span>}
+            </div>
+            <div className="bubbles">
+              {messages.map((m, i) => {
+                const prev = messages[i - 1];
+                const showDay = !prev || new Date(prev.createdAt).toDateString() !== new Date(m.createdAt).toDateString();
+                return (
+                  <span key={m.id} style={{ display: "contents" }}>
+                    {showDay && <span className="day-chip">{dateLong(m.createdAt)}</span>}
+                    <div className={`bubble ${m.author}`}>
+                      {m.body}
+                      <small>{clock(m.createdAt)}</small>
+                    </div>
+                  </span>
+                );
+              })}
+            </div>
+            <form className="composer" onSubmit={async (e) => {
               e.preventDefault();
               if (!id || !text.trim()) return;
               try {
                 await api.PostMessage(id, text);
                 setText("");
-                setMessages(await api.Messages(id));
+                setMessages((await api.Messages(id)) || []);
               } catch (err) {
                 props.onError(textOf(err));
               }
             }}>
-              <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Сообщение" />
+              <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Напишите сообщение..." />
               <button className="btn">Отправить</button>
             </form>
-          </div>
+          </section>
         </div>
       )}
     </>
   );
 }
 
-function History(props: { orders: Order[]; onOpen: (o: Order) => void }) {
-  const groups = new Map<string, Order[]>();
-  for (const o of props.orders) {
-    const day = new Date(o.createdAt).toLocaleDateString("ru-RU", { day: "numeric", month: "long" });
-    groups.set(day, [...(groups.get(day) || []), o]);
-  }
-  return (
-    <>
-      <h1>История</h1>
-      <p className="lead">Заказы по дням, как они пришли в мастерскую.</p>
-      {props.orders.length === 0 && <p className="empty">Заказов пока нет</p>}
-      {[...groups.entries()].map(([day, list]) => (
-        <section key={day}>
-          <div className="day">{day}</div>
-          {list.map((o) => (
-            <button key={o.id} className="btn ghost" style={{ width: "100%", marginTop: 8, textAlign: "left" }} onClick={() => props.onOpen(o)}>
-              #{o.number} {o.clientName} · {o.model} · {o.status}
-            </button>
-          ))}
-        </section>
-      ))}
-    </>
-  );
-}
-
 function SettingsScreen(props: { settings: Settings; base: string; onSaved: (s: Settings) => void; onError: (s: string) => void }) {
+  const [part, setPart] = useState<"look" | "images" | "reviews" | "address">("look");
   const [name, setName] = useState(props.settings.name);
   const [color, setColor] = useState(props.settings.color);
   const [address, setAddress] = useState(props.settings.address);
@@ -433,92 +694,154 @@ function SettingsScreen(props: { settings: Settings; base: string; onSaved: (s: 
 
   return (
     <>
-      <h1>Настройки</h1>
-      <p className="lead">Название, цвет и знак видны и в окне мастера, и на сайте клиента. Смена применяется после сохранения.</p>
-      <form className="form" onSubmit={async (e) => {
-        e.preventDefault();
-        try { props.onSaved(await api.SaveSettings(name, color, address)); }
-        catch (err) { props.onError(textOf(err)); }
-      }}>
-        <label>Название<input value={name} maxLength={24} onChange={(e) => setName(e.target.value)} /></label>
-        <div className="swatches">
-          {PALETTE.map((c) => <button type="button" key={c} className={color.toUpperCase() === c ? "swatch on" : "swatch"} style={{ background: c }} onClick={() => setColor(c)} />)}
+      <div className="page-head">
+        <div>
+          <h1>{part === "look" ? "Оформление" : part === "images" ? "Картинки" : part === "reviews" ? "Отзывы" : "Адрес"}</h1>
+          <p className="lead">Название, цвет и знак видны и в окне мастера, и на сайте клиента.</p>
         </div>
-        <label>Свой цвет<input value={color} onChange={(e) => setColor(e.target.value)} /></label>
-        <div className="card" style={{ background: color, color: "white" }}>Так будет кнопка на сайте</div>
-        <label>Адрес выдачи<input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="ул. Ленина, 12" /></label>
-        <button className="btn">Сохранить</button>
-      </form>
-      <section className="card" style={{ marginTop: 16 }}>
-        <strong>Знак</strong>
-        <div className="mark" style={{ margin: "12px 0" }}>
-          {props.settings.logoUrl ? <img src={props.base + props.settings.logoUrl} alt="" /> : name.slice(0, 1) || "П"}
-        </div>
-        <div className="row">
-          <label>Заменить<input type="file" accept="image/png,image/jpeg,image/webp" onChange={async (e) => {
-            const file = e.target.files?.[0];
-            if (!file) return;
-            try { props.onSaved(await api.UploadLogo(file.name, await fileToBase64(file))); }
-            catch (err) { props.onError(textOf(err)); }
-          }} /></label>
-          <button className="btn ghost" onClick={async () => {
-            try { props.onSaved(await api.ResetLogo()); } catch (err) { props.onError(textOf(err)); }
-          }}>Вернуть знак Потока</button>
-        </div>
-      </section>
-      <section className="card" style={{ marginTop: 16 }}>
-        <strong>Картинки сайта</strong>
-        <div className="row" style={{ marginTop: 8 }}>
-          <label>Обложка<input type="file" accept="image/png,image/jpeg,image/webp" onChange={async (e) => {
-            const file = e.target.files?.[0];
-            if (!file) return;
-            try { setImages(await api.UploadSiteImage("cover", "", file.name, await fileToBase64(file))); }
-            catch (err) { props.onError(textOf(err)); }
-          }} /></label>
-          <label>Галерея<input type="file" accept="image/png,image/jpeg,image/webp" onChange={async (e) => {
-            const file = e.target.files?.[0];
-            if (!file) return;
-            try { setImages(await api.UploadSiteImage("gallery", "", file.name, await fileToBase64(file))); }
-            catch (err) { props.onError(textOf(err)); }
-          }} /></label>
-        </div>
-        {images.map((im) => (
-          <div className="row" key={im.id} style={{ marginTop: 8 }}>
-            <img src={props.base + im.url} alt="" style={{ width: 72, height: 48, objectFit: "cover", borderRadius: 8 }} />
-            <span>{im.kind === "cover" ? "обложка" : "галерея"}</span>
-            <button className="btn ghost" onClick={async () => {
-              await api.DeleteImage(im.id);
-              setImages(await api.Images());
-            }}>Убрать</button>
-          </div>
+      </div>
+      <div className="tabs subtabs">
+        {([["look", "Оформление"], ["images", "Картинки"], ["reviews", "Отзывы"], ["address", "Адрес"]] as const).map(([id, label]) => (
+          <button key={id} className={part === id ? "on" : ""} onClick={() => setPart(id)}>{label}</button>
         ))}
-      </section>
-      <section className="card" style={{ marginTop: 16 }}>
-        <strong>Отзывы</strong>
-        <form className="form" onSubmit={async (e) => {
+      </div>
+      {part === "look" && (
+        <form className="grid-2" onSubmit={async (e) => {
           e.preventDefault();
-          try {
-            await api.AddReview(draft.name, draft.body, Number(draft.stars));
-            setDraft({ name: "", body: "", stars: 5 });
-            setReviews(await api.Reviews());
-          } catch (err) { props.onError(textOf(err)); }
+          try { props.onSaved(await api.SaveSettings(name, color, address)); }
+          catch (err) { props.onError(textOf(err)); }
         }}>
-          <label>Имя<input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></label>
-          <label>Текст<textarea value={draft.body} onChange={(e) => setDraft({ ...draft, body: e.target.value })} /></label>
-          <label>Звёзды<input type="number" min={1} max={5} value={draft.stars} onChange={(e) => setDraft({ ...draft, stars: Number(e.target.value) })} /></label>
-          <button className="btn">Добавить отзыв</button>
+          <section className="card stack">
+            <h2>Палитра</h2>
+            <div className="swatches">
+              {PALETTE.map((c) => <button type="button" key={c} className={color.toUpperCase() === c ? "swatch on" : "swatch"} style={{ background: c }} onClick={() => setColor(c)} />)}
+            </div>
+            <label className="field">Свой цвет<input value={color} onChange={(e) => setColor(e.target.value)} /></label>
+            <label className="field">Название<input value={name} maxLength={24} onChange={(e) => setName(e.target.value)} /></label>
+            <div className="row">
+              <div className="mark">{props.settings.logoUrl ? <img src={props.base + props.settings.logoUrl} alt="" /> : <Box />}</div>
+              <label className="btn ghost">Заменить<input hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={async (e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                try { checkImage(file); props.onSaved(await api.UploadLogo(file.name, await fileToBase64(file))); }
+                catch (err) { props.onError(textOf(err)); }
+              }} /></label>
+              <button type="button" className="link" onClick={async () => {
+                try { props.onSaved(await api.ResetLogo()); } catch (err) { props.onError(textOf(err)); }
+              }}>Вернуть знак Потока</button>
+            </div>
+            <button className="btn">Сохранить</button>
+          </section>
+          <section className="card">
+            <h2>Как будет на сайте</h2>
+            <div className="preview-site" style={{ background: color }}>Кнопка «Подтвердить цену»</div>
+          </section>
         </form>
-        {reviews.map((r) => (
-          <div key={r.id} style={{ marginTop: 12 }}>
-            <strong>{r.name}</strong> {"★".repeat(r.stars)}
-            <p>{r.body}</p>
-            <button className="btn ghost" onClick={async () => {
-              try { await api.PublishReview(r.id, !r.published); setReviews(await api.Reviews()); }
+      )}
+      {part === "images" && (
+        <section className="card">
+          <h2>Картинки на сайте</h2>
+          <p className="lead">Обложка и снимки на странице входа.</p>
+          <div className="row">
+            <label className="btn ghost">Обложка<input hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={async (e) => {
+              const file = e.target.files?.[0];
+              if (!file) return;
+              try { checkImage(file); setImages(await api.UploadSiteImage("cover", "", file.name, await fileToBase64(file))); }
               catch (err) { props.onError(textOf(err)); }
-            }}>{r.published ? "Скрыть" : "Показать на сайте"}</button>
+            }} /></label>
+            <label className="btn ghost">Добавить картинку<input hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={async (e) => {
+              const file = e.target.files?.[0];
+              if (!file) return;
+              try { checkImage(file); setImages(await api.UploadSiteImage("gallery", file.name, file.name, await fileToBase64(file))); }
+              catch (err) { props.onError(textOf(err)); }
+            }} /></label>
           </div>
-        ))}
-      </section>
+          {images.length === 0 && <p className="empty">Снимков пока нет</p>}
+          {images.map((im) => (
+            <div className="row" key={im.id} style={{ marginTop: 10 }}>
+              <img src={props.base + im.url} alt="" style={{ width: 96, height: 64, objectFit: "cover", borderRadius: 8 }} />
+              <span>{im.kind === "cover" ? "обложка" : im.label || "галерея"}</span>
+              <button className="btn ghost" onClick={async () => { await api.DeleteImage(im.id); setImages(await api.Images()); }}>Убрать</button>
+            </div>
+          ))}
+        </section>
+      )}
+      {part === "reviews" && (
+        <section className="card">
+          <h2>Отзывы</h2>
+          <form className="fields" onSubmit={async (e) => {
+            e.preventDefault();
+            try {
+              await api.AddReview(draft.name, draft.body, Number(draft.stars));
+              setDraft({ name: "", body: "", stars: 5 });
+              setReviews(await api.Reviews());
+            } catch (err) { props.onError(textOf(err)); }
+          }}>
+            <label className="field">Имя<input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} required /></label>
+            <label className="field">Звёзды<input type="number" min={1} max={5} value={draft.stars} onChange={(e) => setDraft({ ...draft, stars: Number(e.target.value) })} /></label>
+            <label className="field wide">Текст<textarea value={draft.body} onChange={(e) => setDraft({ ...draft, body: e.target.value })} required /></label>
+            <button className="btn">Добавить отзыв</button>
+          </form>
+          {reviews.map((r) => (
+            <div key={r.id} style={{ marginTop: 14 }}>
+              <strong>{r.name}</strong> {"★".repeat(r.stars)}
+              <p>{r.body}</p>
+              <button className="btn ghost" onClick={async () => {
+                try { await api.PublishReview(r.id, !r.published); setReviews(await api.Reviews()); }
+                catch (err) { props.onError(textOf(err)); }
+              }}>{r.published ? "На сайте" : "Скрыт"}</button>
+            </div>
+          ))}
+        </section>
+      )}
+      {part === "address" && (
+        <form className="card stack" onSubmit={async (e) => {
+          e.preventDefault();
+          try { props.onSaved(await api.SaveSettings(name, color, address)); }
+          catch (err) { props.onError(textOf(err)); }
+        }}>
+          <h2>Адрес выдачи</h2>
+          <label className="field">Куда прийти за устройством<input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="ул. Ленина, 12" /></label>
+          <button className="btn">Сохранить</button>
+        </form>
+      )}
     </>
   );
+}
+
+function Box() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+      <path d="M12 3 20 7.5 12 12 4 7.5 12 3Z" />
+      <path d="M20 7.5V16.5L12 21 4 16.5V7.5" />
+      <path d="M12 12v9" />
+    </svg>
+  );
+}
+function Clipboard() {
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="6" y="4" width="12" height="16" rx="2" /><path d="M9 4.5h6v2H9z" /></svg>;
+}
+function ChatIcon() {
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M5 6h14v9H8l-3 3V6Z" /></svg>;
+}
+function Plus() {
+  return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M12 5v14M5 12h14" /></svg>;
+}
+function Gear() {
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="12" cy="12" r="3" /><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4" /></svg>;
+}
+function Users() {
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="9" cy="9" r="3" /><path d="M4 18c1-3 3-4 5-4s4 1 5 4" /><circle cx="17" cy="9" r="2" /><path d="M16 14c2 0 4 1 4 3" /></svg>;
+}
+function Calendar() {
+  return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="4" y="5" width="16" height="15" rx="2" /><path d="M8 3v4M16 3v4M4 10h16" /></svg>;
+}
+function Clock() {
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="12" cy="12" r="8" /><path d="M12 8v5l3 2" /></svg>;
+}
+function Check() {
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="12" cy="12" r="8" /><path d="m8.5 12 2.5 2.5 4.5-5" /></svg>;
+}
+function Phone() {
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="8" y="3" width="8" height="18" rx="2" /><path d="M11 18h2" /></svg>;
 }

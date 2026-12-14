@@ -19,7 +19,8 @@ var assets embed.FS
 func main() {
 	backend, err := run.Open()
 	if err != nil {
-		log.Fatal(err)
+		reportStartError(err)
+		return
 	}
 	defer backend.Store.Close()
 
