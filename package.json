@@ -1,0 +1,8 @@
+{
+  "name": "potok",
+  "private": true,
+  "scripts": {
+    "build": "npm install --prefix site && npm run build --prefix site",
+    "start": "go run ./cmd/api"
+  }
+}

@@ -111,8 +111,10 @@ CREATE TABLE IF NOT EXISTS settings (
     name text NOT NULL,
     color text NOT NULL,
     address text NOT NULL DEFAULT '',
-    logo_path text NOT NULL DEFAULT ''
+    logo_path text NOT NULL DEFAULT '',
+    shop_key text NOT NULL DEFAULT ''
 );
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS shop_key text NOT NULL DEFAULT '';
 INSERT INTO settings (id, name, color, address) VALUES (1, 'Поток', '#2F6FED', '')
 ON CONFLICT (id) DO NOTHING;
 
@@ -545,6 +547,17 @@ func (s *Store) SaveSettings(ctx context.Context, name, color, address string) (
 		return Settings{}, err
 	}
 	return s.Settings(ctx)
+}
+
+func (s *Store) ShopKey(ctx context.Context) (string, error) {
+	var key string
+	err := s.pool.QueryRow(ctx, `SELECT shop_key FROM settings WHERE id = 1`).Scan(&key)
+	return strings.TrimSpace(key), err
+}
+
+func (s *Store) SaveShopKey(ctx context.Context, key string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE settings SET shop_key = $1 WHERE id = 1`, key)
+	return err
 }
 
 func (s *Store) SetLogo(ctx context.Context, path string) error {
