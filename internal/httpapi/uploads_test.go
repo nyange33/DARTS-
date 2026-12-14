@@ -99,3 +99,50 @@ func TestUploadsServesImagesOnly(t *testing.T) {
 		t.Fatalf("traversal: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestUploadsRejectsSymlinkDirectory(t *testing.T) {
+	dir := t.TempDir()
+	up := filepath.Join(dir, "uploads")
+	secret := filepath.Join(dir, "secret")
+	inside := filepath.Join(up, "album")
+	if err := os.MkdirAll(up, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(secret, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(inside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	jpg := append([]byte{0xFF, 0xD8, 0xFF}, []byte("outside-jpeg")...)
+	if err := os.WriteFile(filepath.Join(secret, "leak.jpg"), jpg, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "leak.jpg"), jpg, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(inside, "ok.jpg"), jpg, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(up, "lnk")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir, filepath.Join(up, "lnk2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(inside, filepath.Join(up, "inner")); err != nil {
+		t.Fatal(err)
+	}
+
+	h := (&Server{DataDir: dir}).Handler()
+	for _, path := range []string{"/uploads/lnk/leak.jpg", "/uploads/lnk2/leak.jpg"} {
+		rec := do(h, http.MethodGet, path, "", nil)
+		if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "outside-jpeg") {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	kept := do(h, http.MethodGet, "/uploads/inner/ok.jpg", "", nil)
+	if kept.Code != http.StatusOK || !strings.Contains(kept.Body.String(), "outside-jpeg") {
+		t.Fatalf("symlink inside uploads: %d %s", kept.Code, kept.Body.String())
+	}
+}

@@ -1,4 +1,9 @@
 export function AssetBase(): Promise<string>;
+export function ServerURL(): Promise<string>;
+export function AdminStatus(): Promise<{ needsSetup: boolean; loggedIn: boolean }>;
+export function AdminSetup(password: string): Promise<void>;
+export function AdminLogin(password: string): Promise<void>;
+export function AdminLogout(): Promise<void>;
 export function ListOrders(query: string, status: string, limit: number, offset: number): Promise<any>;
 export function CreateOrder(input: any, filename: string, contentBase64: string): Promise<any>;
 export function GetOrder(id: string): Promise<any>;

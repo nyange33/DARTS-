@@ -181,6 +181,26 @@ CREATE TABLE IF NOT EXISTS site_images (
     sort int NOT NULL DEFAULT 0,
     created_at timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS users (
+    id uuid PRIMARY KEY,
+    role text NOT NULL,
+    name text NOT NULL DEFAULT '',
+    password_hash text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT users_role_chk CHECK (role IN ('admin', 'worker'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS users_one_admin ON users (role) WHERE role = 'admin';
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    token_hash text NOT NULL UNIQUE,
+    expires_at timestamptz NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions (user_id);
+CREATE INDEX IF NOT EXISTS sessions_expires_idx ON sessions (expires_at);
 `)
 	if err != nil {
 		return err

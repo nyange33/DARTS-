@@ -6,11 +6,13 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"os"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 
+	"github.com/nyange33/darts/internal/admincli"
 	"github.com/nyange33/darts/internal/run"
 	"github.com/nyange33/darts/internal/siteassets"
 )
@@ -19,6 +21,9 @@ import (
 var assets embed.FS
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "admin" {
+		os.Exit(admincli.Run(os.Args[2:]))
+	}
 	backend, err := run.Open()
 	if err != nil {
 		reportStartError(err)

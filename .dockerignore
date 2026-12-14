@@ -3,3 +3,5 @@ data
 .git
 **/.env
 desktop/build
+deploy/backups
+**/*_test.go

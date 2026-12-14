@@ -6,11 +6,11 @@ import (
 	"syscall"
 	"unsafe"
 
-	"github.com/nyange33/darts/internal/config"
+	"github.com/nyange33/darts/internal/run"
 )
 
 func reportStartError(err error) {
-	reportError(config.ConnectionErrorText(err, config.Load()))
+	reportError(run.FormatOpenError(err))
 }
 
 func reportError(text string) {

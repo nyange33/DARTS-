@@ -22,7 +22,7 @@ func testServer(t *testing.T) (*store.Store, http.Handler) {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	srv := &Server{Store: st, ShopKey: "test-shop-key", DataDir: t.TempDir()}
+	srv := &Server{Store: st, ShopKey: "test-shop-key", DataDir: t.TempDir(), AllowAdminSetup: true}
 	return st, srv.Handler()
 }
 
