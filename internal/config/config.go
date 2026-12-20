@@ -2,35 +2,39 @@ package config
 
 import (
 	"bufio"
+	"errors"
+	"fmt"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 )
 
 // Config — подключение к базе и адрес, на котором открывается окно.
 // Значения берутся из config.env, переменные окружения их перекрывают.
 type Config struct {
-	User        string
-	Password    string
-	Name        string
-	Host        string
-	Port        string
-	Addr        string
-	DataDir     string
-	DatabaseURL string
+	User           string
+	Password       string
+	Name           string
+	Host           string
+	Port           string
+	Addr           string
+	DataDir        string
+	DatabaseURL    string
+	TrustedProxies string
 }
 
 func Load() Config {
 	cfg := Config{
-		User:     "darts",
-		Password: "123",
-		Name:     "darts",
-		Host:     "127.0.0.1",
-		Port:     "5432",
-		Addr:     "127.0.0.1:8741",
-		DataDir:  "data",
+		User:    "darts",
+		Name:    "darts",
+		Host:    "127.0.0.1",
+		Port:    "5432",
+		Addr:    "127.0.0.1:8741",
+		DataDir: "data",
 	}
 	if path := find(); path != "" {
 		apply(parse(path), &cfg)
@@ -106,7 +110,7 @@ func parse(path string) map[string]string {
 func environ() map[string]string {
 	keys := []string{
 		"DATABASE_URL", "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB",
-		"DB_HOST", "DB_PORT", "ADDR", "PORT", "DATA_DIR",
+		"DB_HOST", "DB_PORT", "ADDR", "PORT", "DATA_DIR", "TRUSTED_PROXIES",
 	}
 	out := map[string]string{}
 	for _, key := range keys {
@@ -131,11 +135,111 @@ func apply(vals map[string]string, cfg *Config) {
 	set("DB_PORT", &cfg.Port)
 	set("ADDR", &cfg.Addr)
 	set("DATA_DIR", &cfg.DataDir)
+	set("TRUSTED_PROXIES", &cfg.TrustedProxies)
 	if cfg.Addr == "" || (vals["PORT"] != "" && vals["ADDR"] == "") {
 		if port := vals["PORT"]; port != "" {
 			cfg.Addr = "0.0.0.0:" + port
 		}
 	}
+}
+
+// Validate останавливает рабочий запуск без пароля базы.
+// Локальная сборка пароль не требует: его задают в config.env по образцу.
+func (c Config) Validate() error {
+	if !passwordRequired() || c.hasPassword() {
+		return nil
+	}
+	return errors.New("не задан пароль базы: укажите POSTGRES_PASSWORD в config.env или в окружении, либо пароль в DATABASE_URL")
+}
+
+func (c Config) hasPassword() bool {
+	if strings.TrimSpace(c.Password) != "" {
+		return true
+	}
+	raw := strings.TrimSpace(c.DatabaseURL)
+	if raw == "" {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil {
+		return false
+	}
+	pw, ok := u.User.Password()
+	return ok && strings.TrimSpace(pw) != ""
+}
+
+func passwordRequired() bool {
+	if builtProduction {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("DARTS_ENV"))) {
+	case "production", "prod":
+		return true
+	default:
+		return false
+	}
+}
+
+// ConnectionErrorText — текст окна или журнала при ошибке старта.
+// Сырой текст драйвера туда не входит: в нём бывает пароль.
+func ConnectionErrorText(_ error, cfg Config) string {
+	return fmt.Sprintf("Не удалось открыть базу.\n\nПроверь config.env рядом с программой.\nПользователь %s, база %s, адрес %s, порт %s.",
+		cfg.User, cfg.Name, cfg.Host, cfg.Port)
+}
+
+var (
+	// До последнего @ перед хостом: пароль с @ иначе обрезается на первом.
+	userinfoPassword = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s]*@`)
+	kvPassword       = regexp.MustCompile(`(?i)(password\s*[=:]\s*)('[^']*'|"[^"]*"|\S+)`)
+)
+
+func redactSecrets(msg string, cfg Config) string {
+	msg = userinfoPassword.ReplaceAllString(msg, "${1}••••@")
+	msg = kvPassword.ReplaceAllString(msg, "${1}••••")
+	done := map[string]bool{}
+	for _, secret := range []string{cfg.Password, passwordInURL(cfg.DatabaseURL)} {
+		if len(secret) < 4 || done[secret] {
+			continue
+		}
+		done[secret] = true
+		for _, form := range passwordForms(secret) {
+			if form != "" {
+				msg = strings.ReplaceAll(msg, form, "••••")
+			}
+		}
+	}
+	return msg
+}
+
+func passwordForms(secret string) []string {
+	userinfo := url.UserPassword("user", secret).String()
+	_, encoded, _ := strings.Cut(userinfo, ":")
+	forms := []string{secret, url.QueryEscape(secret), url.PathEscape(secret), encoded}
+	out := make([]string, 0, len(forms)*2)
+	seen := map[string]bool{}
+	for _, form := range forms {
+		for _, v := range []string{form, strings.ToLower(form)} {
+			if v == "" || seen[v] {
+				continue
+			}
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return len(out[i]) > len(out[j]) })
+	return out
+}
+
+func passwordInURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.User == nil {
+		return ""
+	}
+	pw, ok := u.User.Password()
+	if !ok {
+		return ""
+	}
+	return pw
 }
 
 func unquote(v string) string {

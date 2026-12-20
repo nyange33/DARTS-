@@ -2,8 +2,12 @@
 
 package main
 
-import "log"
+import (
+	"log"
+
+	"github.com/nyange33/darts/internal/config"
+)
 
 func reportStartError(err error) {
-	log.Fatal(err)
+	log.Fatal(config.ConnectionErrorText(err, config.Load()))
 }
