@@ -28,7 +28,11 @@ func (s *Server) macKey(ctx context.Context) ([]byte, error) {
 	if len(s.macSecret) > 0 {
 		return s.macSecret, nil
 	}
-	encoded, err := s.Store.SessionSecret(ctx)
+	st := s.db()
+	if st == nil {
+		return nil, errors.New("база данных не подключена")
+	}
+	encoded, err := st.SessionSecret(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -38,7 +42,7 @@ func (s *Server) macKey(ctx context.Context) ([]byte, error) {
 			return nil, err
 		}
 		encoded = hex.EncodeToString(buf)
-		if err := s.Store.SaveSessionSecret(ctx, encoded); err != nil {
+		if err := st.SaveSessionSecret(ctx, encoded); err != nil {
 			return nil, err
 		}
 	}
@@ -149,7 +153,7 @@ func (s *Server) allowClient(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	id := r.PathValue("id")
-	if _, err := s.Store.OrderByID(r.Context(), id, false); err != nil {
+	if _, err := s.db().OrderByID(r.Context(), id, false); err != nil {
 		writeErr(w, err)
 		return false
 	}
@@ -160,7 +164,7 @@ func (s *Server) allowClient(w http.ResponseWriter, r *http.Request) bool {
 		}
 		return true
 	}
-	digits, err := s.Store.PhoneDigits(r.Context(), id)
+	digits, err := s.db().PhoneDigits(r.Context(), id)
 	if err != nil || digits != sess.Phone {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "не найдено"})
 		return false

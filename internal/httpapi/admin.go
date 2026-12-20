@@ -46,7 +46,7 @@ func (s *Server) admin(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *Server) adminStatus(w http.ResponseWriter, r *http.Request) {
-	exists, err := s.Store.AdminExists(r.Context())
+	exists, err := s.db().AdminExists(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -83,7 +83,7 @@ func (s *Server) adminSetup(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	created, err := s.Store.EnsureAdmin(r.Context(), body.Password)
+	created, err := s.db().EnsureAdmin(r.Context(), body.Password)
 	if err != nil {
 		writePasswordErr(w, err)
 		return
@@ -114,7 +114,7 @@ func (s *Server) adminLogin(w http.ResponseWriter, r *http.Request) {
 		s.startAdminSession(w, r, body.Password)
 		return
 	}
-	account, err := s.Store.CheckLogin(r.Context(), body.Login, body.Password)
+	account, err := s.db().CheckLogin(r.Context(), body.Login, body.Password)
 	if errors.Is(err, store.ErrBlocked) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "аккаунт заблокирован"})
 		return
@@ -132,7 +132,7 @@ func (s *Server) adminLogin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) adminLogout(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie(adminCookie); err == nil {
-		_ = s.Store.DeleteSession(r.Context(), cookie.Value)
+		_ = s.db().DeleteSession(r.Context(), cookie.Value)
 	}
 	s.clearAdminCookie(w, r)
 	w.WriteHeader(http.StatusNoContent)
@@ -143,7 +143,7 @@ func (s *Server) startAdminSession(w http.ResponseWriter, r *http.Request, passw
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "этот пароль — известная заглушка"})
 		return
 	}
-	id, err := s.Store.CheckAdminPassword(r.Context(), password)
+	id, err := s.db().CheckAdminPassword(r.Context(), password)
 	if errors.Is(err, store.ErrBadPassword) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "неверный пароль"})
 		return
@@ -156,7 +156,7 @@ func (s *Server) startAdminSession(w http.ResponseWriter, r *http.Request, passw
 }
 
 func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, account store.Account) {
-	token, err := s.Store.CreateSession(r.Context(), account.ID, auth.SessionTTL)
+	token, err := s.db().CreateSession(r.Context(), account.ID, auth.SessionTTL)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -175,7 +175,7 @@ func (s *Server) adminAccount(r *http.Request) (store.Account, bool) {
 	if err != nil || cookie.Value == "" {
 		return store.Account{}, false
 	}
-	account, err := s.Store.AccountByToken(r.Context(), cookie.Value)
+	account, err := s.db().AccountByToken(r.Context(), cookie.Value)
 	if err != nil {
 		return store.Account{}, false
 	}

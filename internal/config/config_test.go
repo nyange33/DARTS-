@@ -48,7 +48,7 @@ func TestLoadFileAndEnv(t *testing.T) {
 
 	t.Setenv("DARTS_ENV", "production")
 	prod := Load()
-	if prod.DatabaseURL != "postgres://darts:123@127.0.0.1:5432/darts?sslmode=prefer" {
+	if prod.DatabaseURL != "postgres://darts:123@127.0.0.1:5432/darts?sslmode=disable" {
 		t.Fatal(prod.DatabaseURL)
 	}
 }

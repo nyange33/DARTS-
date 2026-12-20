@@ -40,3 +40,9 @@ export function DeleteWorker(id) { return window['go']['main']['App']['DeleteWor
 export function SupportChats() { return window['go']['main']['App']['SupportChats'](); }
 export function SupportMessages(id) { return window['go']['main']['App']['SupportMessages'](id); }
 export function PostSupportMessage(id, body) { return window['go']['main']['App']['PostSupportMessage'](id, body); }
+export function ConnectionStatus() { return window['go']['main']['App']['ConnectionStatus'](); }
+export function RetryConnection() { return window['go']['main']['App']['RetryConnection'](); }
+export function ConnectionSettings() { return window['go']['main']['App']['ConnectionSettings'](); }
+export function SaveConnectionSettings(host, port, user, password, name, serverUrl) { return window['go']['main']['App']['SaveConnectionSettings'](host, port, user, password, name, serverUrl); }
+export function PickAndUploadLogo() { return window['go']['main']['App']['PickAndUploadLogo'](); }
+export function CreateDatabase() { return window['go']['main']['App']['CreateDatabase'](); }

@@ -27,7 +27,7 @@ func (s *Server) startSupport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	chat, token, err := s.Store.CreateSupportChat(r.Context(), body.Name, body.OrderID)
+	chat, token, err := s.db().CreateSupportChat(r.Context(), body.Name, body.OrderID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -49,7 +49,7 @@ func (s *Server) clientSupportMessages(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	list, err := s.Store.SupportMessages(r.Context(), chat.ID)
+	list, err := s.db().SupportMessages(r.Context(), chat.ID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -71,7 +71,7 @@ func (s *Server) clientSupportPost(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	msg, err := s.Store.AddSupportMessage(r.Context(), chat.ID, "client", chat.VisitorName, body.Body)
+	msg, err := s.db().AddSupportMessage(r.Context(), chat.ID, "client", chat.VisitorName, body.Body)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -81,7 +81,7 @@ func (s *Server) clientSupportPost(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) staffSupportList(w http.ResponseWriter, r *http.Request) {
 	account := accountFrom(r)
-	list, err := s.Store.ListSupportChats(r.Context(), account.ID, account.Role)
+	list, err := s.db().ListSupportChats(r.Context(), account.ID, account.Role)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -91,7 +91,7 @@ func (s *Server) staffSupportList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) staffSupportGet(w http.ResponseWriter, r *http.Request) {
 	account := accountFrom(r)
-	chat, err := s.Store.SupportVisible(r.Context(), r.PathValue("id"), account.ID, account.Role)
+	chat, err := s.db().SupportVisible(r.Context(), r.PathValue("id"), account.ID, account.Role)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -101,12 +101,12 @@ func (s *Server) staffSupportGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) staffSupportMessages(w http.ResponseWriter, r *http.Request) {
 	account := accountFrom(r)
-	chat, err := s.Store.SupportVisible(r.Context(), r.PathValue("id"), account.ID, account.Role)
+	chat, err := s.db().SupportVisible(r.Context(), r.PathValue("id"), account.ID, account.Role)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	list, err := s.Store.SupportMessages(r.Context(), chat.ID)
+	list, err := s.db().SupportMessages(r.Context(), chat.ID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -116,7 +116,7 @@ func (s *Server) staffSupportMessages(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) staffSupportPost(w http.ResponseWriter, r *http.Request) {
 	account := accountFrom(r)
-	chat, err := s.Store.SupportVisible(r.Context(), r.PathValue("id"), account.ID, account.Role)
+	chat, err := s.db().SupportVisible(r.Context(), r.PathValue("id"), account.ID, account.Role)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -131,7 +131,7 @@ func (s *Server) staffSupportPost(w http.ResponseWriter, r *http.Request) {
 	if account.Role == auth.RoleAdmin {
 		author = "admin"
 	}
-	msg, err := s.Store.AddSupportMessage(r.Context(), chat.ID, author, account.Name, body.Body)
+	msg, err := s.db().AddSupportMessage(r.Context(), chat.ID, author, account.Name, body.Body)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -146,7 +146,7 @@ func (s *Server) adminAssignSupport(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	chat, err := s.Store.AssignSupportChat(r.Context(), r.PathValue("id"), body.UserID)
+	chat, err := s.db().AssignSupportChat(r.Context(), r.PathValue("id"), body.UserID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -160,7 +160,7 @@ func (s *Server) supportFromCookie(w http.ResponseWriter, r *http.Request) (stor
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "чат ещё не начат"})
 		return store.SupportChat{}, false
 	}
-	chat, err := s.Store.SupportChatByToken(r.Context(), cookie.Value)
+	chat, err := s.db().SupportChatByToken(r.Context(), cookie.Value)
 	if err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "чат ещё не начат"})
 		return store.SupportChat{}, false
@@ -191,7 +191,7 @@ func (s *Server) clientOwnsOrder(r *http.Request, orderID string) bool {
 	if sess.Phone == "" {
 		return false
 	}
-	list, err := s.Store.OrdersByPhone(r.Context(), sess.Phone)
+	list, err := s.db().OrdersByPhone(r.Context(), sess.Phone)
 	if err != nil {
 		return false
 	}

@@ -24,12 +24,8 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "admin" {
 		os.Exit(admincli.Run(os.Args[2:]))
 	}
-	backend, err := run.Open()
-	if err != nil {
-		reportStartError(err)
-		return
-	}
-	defer backend.Store.Close()
+	backend := run.Start()
+	defer backend.Close()
 
 	site, err := fs.Sub(siteassets.FS, "dist")
 	if err != nil {
@@ -41,6 +37,11 @@ func main() {
 		return
 	}
 	go func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				writeCrashLog("Serve", rec)
+			}
+		}()
 		if err := backend.Serve(ln, site); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			reportError(run.ListenErrorText(backend.Addr, err))
 		}

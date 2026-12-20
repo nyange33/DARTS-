@@ -30,6 +30,8 @@ type Config struct {
 	Env            string
 	ServerURL      string
 	AdminPassword  string
+	CompanyName    string
+	CompanyAddress string
 }
 
 func Load() Config {
@@ -54,7 +56,25 @@ func Load() Config {
 	if strings.TrimSpace(cfg.ServerURL) == "" {
 		cfg.ServerURL = "http://127.0.0.1:8741"
 	}
+	cfg.DataDir = absDataDir(cfg.DataDir)
 	return cfg
+}
+
+func absDataDir(dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		dir = "data"
+	}
+	if filepath.IsAbs(dir) {
+		return dir
+	}
+	if exe, err := os.Executable(); err == nil {
+		return filepath.Join(filepath.Dir(exe), dir)
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		return abs
+	}
+	return dir
 }
 
 func urlFor(cfg Config) string {
@@ -68,12 +88,23 @@ func urlFor(cfg Config) string {
 	return u.String()
 }
 
-// sslMode: локальная база обычно без TLS. На сервере сначала пробуем TLS.
+// sslMode: локальная база без TLS. На сервере сначала пробуем TLS.
 func sslMode(cfg Config) string {
+	if LocalDBHost(cfg.Host) {
+		return "disable"
+	}
 	if cfg.Production() {
 		return "prefer"
 	}
 	return "disable"
+}
+
+// DatabaseURLFor собирает адрес Postgres для конкретного хоста.
+func DatabaseURLFor(cfg Config, host string) string {
+	next := cfg
+	next.Host = host
+	next.DatabaseURL = ""
+	return urlFor(next)
 }
 
 func find() string {
@@ -105,13 +136,13 @@ func find() string {
 }
 
 func parse(path string) map[string]string {
-	f, err := os.Open(path)
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
-	defer f.Close()
+	text := decodeConfigBytes(raw)
 	out := map[string]string{}
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(strings.NewReader(text))
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -126,11 +157,52 @@ func parse(path string) map[string]string {
 	return out
 }
 
+// Path — файл config.env: переменная DARTS_CONFIG, иначе рядом с программой, иначе в каталоге запуска.
+func Path() string {
+	if path := find(); path != "" {
+		return path
+	}
+	if exe, err := os.Executable(); err == nil {
+		return filepath.Join(filepath.Dir(exe), "config.env")
+	}
+	return "config.env"
+}
+
+// LocalServerURL — окно ходит на этот же компьютер, значит нужна местная база.
+func LocalServerURL(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return true
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return true
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "" || host == "127.0.0.1" || host == "localhost" || host == "::1"
+}
+
+// BannerReason — короткая причина для красной полосы. Пароля в тексте нет.
+func BannerReason(err error, cfg Config) string {
+	return ClassifyDBError(err, cfg).Reason
+}
+
+func looksLikeDriver(msg string) bool {
+	low := strings.ToLower(msg)
+	for _, part := range []string{"password=", "postgres://", "failed to connect", "dial tcp", "connection refused", "sqlstate"} {
+		if strings.Contains(low, part) {
+			return true
+		}
+	}
+	return false
+}
+
 func environ() map[string]string {
 	keys := []string{
 		"DATABASE_URL", "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB",
 		"DB_HOST", "DB_PORT", "ADDR", "PORT", "DATA_DIR", "TRUSTED_PROXIES",
 		"DARTS_ENV", "SERVER_URL", "DARTS_ADMIN_PASSWORD",
+		"COMPANY_NAME", "COMPANY_ADDRESS",
 	}
 	out := map[string]string{}
 	for _, key := range keys {
@@ -159,6 +231,8 @@ func apply(vals map[string]string, cfg *Config) {
 	set("DARTS_ENV", &cfg.Env)
 	set("SERVER_URL", &cfg.ServerURL)
 	set("DARTS_ADMIN_PASSWORD", &cfg.AdminPassword)
+	set("COMPANY_NAME", &cfg.CompanyName)
+	set("COMPANY_ADDRESS", &cfg.CompanyAddress)
 	if cfg.Addr == "" || (vals["PORT"] != "" && vals["ADDR"] == "") {
 		if port := vals["PORT"]; port != "" {
 			cfg.Addr = "0.0.0.0:" + port

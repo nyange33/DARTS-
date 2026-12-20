@@ -28,6 +28,8 @@ type Order = {
 };
 
 type Staff = { needsSetup: boolean; loggedIn: boolean; role: string; login: string; name: string; id: string };
+type ConnStatus = { ok: boolean; reason: string; missingDb?: boolean };
+type ConnSettings = { host: string; port: string; user: string; password: string; name: string; serverUrl: string };
 type Worker = { id: string; login: string; name: string; role: string; blocked: boolean };
 
 type Message = { id: string; author: string; body: string; createdAt: string };
@@ -155,8 +157,26 @@ function fileToBase64(file: File) {
 }
 
 function checkImage(file: File) {
-  const ok = ["image/png", "image/jpeg", "image/webp"].includes(file.type);
-  if (!ok || file.size > 2 * 1024 * 1024) throw new Error("Нужна картинка png, jpg или webp до 2 МБ");
+  const ok = !file.type || ["image/png", "image/jpeg", "image/webp"].includes(file.type);
+  if (!ok) throw new Error("Нужна картинка png, jpg или webp");
+  if (file.size > 20 * 1024 * 1024) throw new Error("Картинка больше 20 МБ, выберите файл поменьше");
+}
+
+async function prepareImage(file: File) {
+  checkImage(file);
+  if (file.size <= 2 * 1024 * 1024) return { name: file.name, data: await fileToBase64(file) };
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("не удалось сжать картинку");
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85));
+  if (!blob) throw new Error("не удалось сжать картинку");
+  const name = file.name.replace(/\.[^.]+$/, "") + ".jpg";
+  return { name, data: await fileToBase64(new File([blob], name, { type: "image/jpeg" })) };
 }
 
 export default function App() {
@@ -178,6 +198,9 @@ export default function App() {
   const [theme, setTheme] = useState(readTheme);
   const [unreadTotal, setUnreadTotal] = useState(0);
   const [toast, setToast] = useState("");
+  const [conn, setConn] = useState<ConnStatus>({ ok: false, reason: "" });
+  const [connReady, setConnReady] = useState(false);
+  const [showConn, setShowConn] = useState(false);
   const listReq = useRef({ q: "", status: "", assignee: "", sort: "", dir: "", limit: PAGE, offset: 0 });
   const listGen = useRef(0);
   const unreadSeen = useRef<number | null>(null);
@@ -218,13 +241,37 @@ export default function App() {
   loadRef.current = load;
 
   useEffect(() => {
-    api.AdminStatus()
-      .then((st) => setSession(st))
-      .catch((e) => {
-        setError(textOf(e));
-        setSession({ needsSetup: false, loggedIn: false, role: "", login: "", name: "", id: "" });
-      })
-      .finally(() => setBooting(false));
+    let stop = false;
+    async function tick() {
+      try {
+        const st = await api.ConnectionStatus();
+        if (stop) return;
+        setConn({ ok: !!st.ok, reason: st.reason || "", missingDb: !!st.missingDb });
+        setConnReady(true);
+        if (st.ok) {
+          try {
+            setSession(await api.AdminStatus());
+            setError("");
+          } catch (e) {
+            setError(textOf(e));
+            setSession({ needsSetup: false, loggedIn: false, role: "", login: "", name: "", id: "" });
+          } finally {
+            setBooting(false);
+          }
+        } else {
+          setBooting(false);
+          setSession({ needsSetup: false, loggedIn: false, role: "", login: "", name: "", id: "" });
+        }
+      } catch (e) {
+        if (stop) return;
+        setConn({ ok: false, reason: textOf(e) });
+        setConnReady(true);
+        setBooting(false);
+      }
+    }
+    void tick();
+    const timer = window.setInterval(() => { void tick(); }, 2000);
+    return () => { stop = true; window.clearInterval(timer); };
   }, []);
 
   useEffect(() => {
@@ -307,12 +354,43 @@ export default function App() {
     setTab("chat");
   }
 
-  if (booting || !session) return <p className="empty">Загрузка…</p>;
-  if (!session.loggedIn) return <Gate session={session} notice={error} onIn={setSession} />;
+  const banner = !conn.ok && connReady ? (
+    <DbBanner
+      reason={conn.reason}
+      onRetry={async () => { setConn(await api.RetryConnection()); }}
+      onSettings={() => setShowConn(true)}
+      onCreate={conn.missingDb ? async () => { setConn(await api.CreateDatabase()); } : undefined}
+    />
+  ) : null;
+  const settingsPane = showConn ? <ConnForm onClose={() => setShowConn(false)} onSaved={(st) => { setConn(st); if (st.ok) setShowConn(false); }} /> : null;
+
+  if (!connReady || ((booting || !session) && conn.ok)) {
+    return <div className="shell-offline">{banner}{settingsPane}<p className="empty">Загрузка…</p></div>;
+  }
+  if (!conn.ok) {
+    return (
+      <div className="shell-offline">
+        {banner}
+        {settingsPane}
+        <div className="gate">
+          <div className="card stack">
+            <h1>База данных не подключена</h1>
+            <p className="lead">Окно уже открыто. Проверьте PostgreSQL или настройки подключения. Повтор будет сам, примерно раз в 10 секунд.</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (!session || !session.loggedIn) {
+    return <div className="shell-offline">{banner}{settingsPane}<Gate session={session || { needsSetup: false, loggedIn: false, role: "", login: "", name: "", id: "" }} notice={error} onIn={setSession} onSettings={() => setShowConn(true)} /></div>;
+  }
 
   const isAdmin = session.role === "admin";
 
   return (
+    <>
+    {banner}
+    {settingsPane}
     <Shell
       tab={tab}
       settings={settings}
@@ -374,8 +452,9 @@ export default function App() {
         <ChatDesk selectedId={chatId} onSelect={setChatId} onError={setError} />
         <SupportDesk onError={setError} />
       </div>}
-      {tab === "settings" && isAdmin && <SettingsScreen settings={settings} base={base} workers={workers} theme={theme} onTheme={setTheme} onWorkers={setWorkers} onSaved={setSettings} onError={setError} onLogout={async () => { await api.AdminLogout(); setSession({ ...session, loggedIn: false, role: "", login: "", name: "", id: "" }); }} />}
+      {tab === "settings" && isAdmin && <SettingsScreen settings={settings} base={base} workers={workers} theme={theme} onTheme={setTheme} onWorkers={setWorkers} onSaved={setSettings} onError={(msg) => { setError(msg); setToast(msg); }} onLogout={async () => { await api.AdminLogout(); setSession({ ...session, loggedIn: false, role: "", login: "", name: "", id: "" }); }} />}
     </Shell>
+    </>
   );
 }
 
@@ -692,9 +771,9 @@ function Create(props: { admin: boolean; workers: Worker[]; selfId: string; onBa
       let filename = "";
       let content = "";
       if (file) {
-        checkImage(file);
-        filename = file.name;
-        content = await fileToBase64(file);
+        const prepared = await prepareImage(file);
+        filename = prepared.name;
+        content = prepared.data;
       }
       const order = await api.CreateOrder({
         clientName: form.clientName,
@@ -971,8 +1050,8 @@ function Card(props: {
                 const file = e.target.files?.[0];
                 if (!file) return;
                 try {
-                  checkImage(file);
-                  props.onChange(await api.UploadOrderPhoto(props.order.id, file.name, await fileToBase64(file)));
+                  const prepared = await prepareImage(file);
+                  props.onChange(await api.UploadOrderPhoto(props.order.id, prepared.name, prepared.data));
                 } catch (err) {
                   props.onError(textOf(err));
                 }
@@ -1371,12 +1450,10 @@ function SettingsPanel(props: { settings: Settings; base: string; serverURL: str
             <label className="field">Название<input value={name} maxLength={24} onChange={(e) => setName(e.target.value)} /></label>
             <div className="row">
               <div className="mark">{props.settings.logoUrl ? <img src={props.base + props.settings.logoUrl} alt="" /> : <Box />}</div>
-              <label className="btn ghost">Заменить<input hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={async (e) => {
-                const file = e.target.files?.[0];
-                if (!file) return;
-                try { checkImage(file); props.onSaved(await api.UploadLogo(file.name, await fileToBase64(file))); }
+              <button type="button" className="btn ghost" onClick={async () => {
+                try { props.onSaved(await api.PickAndUploadLogo()); }
                 catch (err) { props.onError(textOf(err)); }
-              }} /></label>
+              }}>Заменить</button>
               <button type="button" className="link" onClick={async () => {
                 try { props.onSaved(await api.ResetLogo()); } catch (err) { props.onError(textOf(err)); }
               }}>Вернуть знак DARTS</button>
@@ -1420,13 +1497,13 @@ function SettingsPanel(props: { settings: Settings; base: string; serverURL: str
             <label className="btn ghost">Обложка<input hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={async (e) => {
               const file = e.target.files?.[0];
               if (!file) return;
-              try { checkImage(file); setImages(await api.UploadSiteImage("cover", "", file.name, await fileToBase64(file))); }
+              try { const prepared = await prepareImage(file); setImages(await api.UploadSiteImage("cover", "", prepared.name, prepared.data)); }
               catch (err) { props.onError(textOf(err)); }
             }} /></label>
             <label className="btn ghost">Добавить картинку<input hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={async (e) => {
               const file = e.target.files?.[0];
               if (!file) return;
-              try { checkImage(file); setImages(await api.UploadSiteImage("gallery", file.name, file.name, await fileToBase64(file))); }
+              try { const prepared = await prepareImage(file); setImages(await api.UploadSiteImage("gallery", prepared.name, prepared.name, prepared.data)); }
               catch (err) { props.onError(textOf(err)); }
             }} /></label>
           </div>
@@ -1646,7 +1723,75 @@ function StaffPanel(props: { workers: Worker[]; onWorkers: (list: Worker[]) => v
   );
 }
 
-function Gate(props: { session: Staff; notice: string; onIn: (s: Staff) => void }) {
+function DbBanner(props: { reason: string; onRetry: () => void; onSettings: () => void; onCreate?: () => void }) {
+  return (
+    <div className="db-banner" role="alert">
+      <div>
+        <strong>База данных не подключена</strong>
+        {props.reason && <span>{props.reason}</span>}
+      </div>
+      <div className="db-banner-actions">
+        <button type="button" className="btn" onClick={props.onRetry}>Повторить</button>
+        {props.onCreate && <button type="button" className="btn" onClick={props.onCreate}>Создать базу</button>}
+        <button type="button" className="btn ghost" onClick={props.onSettings}>Настройки подключения</button>
+      </div>
+    </div>
+  );
+}
+
+function ConnForm(props: { onClose: () => void; onSaved: (st: ConnStatus) => void }) {
+  const [form, setForm] = useState<ConnSettings>({ host: "127.0.0.1", port: "5432", user: "darts", password: "", name: "darts", serverUrl: "" });
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api.ConnectionSettings().then((st) => setForm({
+      host: st.host || "127.0.0.1",
+      port: st.port || "5432",
+      user: st.user || "darts",
+      password: st.password || "",
+      name: st.name || "darts",
+      serverUrl: st.serverUrl || "",
+    })).catch((e) => setError(textOf(e)));
+  }, []);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const st = await api.SaveConnectionSettings(form.host, form.port, form.user, form.password, form.name, form.serverUrl);
+      props.onSaved({ ok: !!st.ok, reason: st.reason || "" });
+      if (!st.ok) setError(st.reason || "база данных не подключена");
+    } catch (err) {
+      setError(textOf(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="conn-overlay">
+      <form className="card stack" onSubmit={submit}>
+        <h1>Настройки подключения</h1>
+        <p className="lead">Значения пишутся в config.env рядом с программой. Перезапуск не нужен.</p>
+        <label className="field">Адрес сервера базы (IP)<input value={form.host} onChange={(e) => setForm({ ...form, host: e.target.value })} required /></label>
+        <label className="field">Порт<input value={form.port} onChange={(e) => setForm({ ...form, port: e.target.value })} required /></label>
+        <label className="field">Пользователь<input value={form.user} onChange={(e) => setForm({ ...form, user: e.target.value })} required /></label>
+        <label className="field">Пароль<input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} autoComplete="off" /></label>
+        <label className="field">Имя базы<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required /></label>
+        <label className="field">Адрес сервера заказов (SERVER_URL)<input value={form.serverUrl} onChange={(e) => setForm({ ...form, serverUrl: e.target.value })} placeholder="http://127.0.0.1:8741" /></label>
+        {error && <p className="error">{error}</p>}
+        <div className="row">
+          <button className="btn" disabled={busy}>{busy ? "Сохранение…" : "Сохранить и подключиться"}</button>
+          <button type="button" className="btn ghost" onClick={props.onClose}>Закрыть</button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function Gate(props: { session: Staff; notice: string; onIn: (s: Staff) => void; onSettings?: () => void }) {
   const [login, setLogin] = useState("admin");
   const [password, setPassword] = useState("");
   const [again, setAgain] = useState("");
@@ -1685,6 +1830,7 @@ function Gate(props: { session: Staff; notice: string; onIn: (s: Staff) => void 
         {props.session.needsSetup && <label className="field">Ещё раз<input type="password" value={again} onChange={(e) => setAgain(e.target.value)} autoComplete="new-password" required /></label>}
         {localError && <p className="error">{localError}</p>}
         <button className="btn">{props.session.needsSetup ? "Сохранить пароль" : "Войти"}</button>
+        {props.onSettings && <button type="button" className="link" onClick={props.onSettings}>Настройки подключения</button>}
       </form>
     </div>
   );

@@ -9,7 +9,7 @@ import (
 )
 
 func (s *Server) publicChrome(w http.ResponseWriter, r *http.Request) {
-	c, err := s.Store.Chrome(r.Context())
+	c, err := s.db().Chrome(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -18,7 +18,7 @@ func (s *Server) publicChrome(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) publicPage(w http.ResponseWriter, r *http.Request) {
-	page, err := s.Store.Page(r.Context(), r.PathValue("slug"))
+	page, err := s.db().Page(r.Context(), r.PathValue("slug"))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -35,7 +35,7 @@ func (s *Server) publicPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) publicPages(w http.ResponseWriter, r *http.Request) {
-	list, err := s.Store.ListPages(r.Context())
+	list, err := s.db().ListPages(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -51,7 +51,7 @@ func (s *Server) publicPages(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) adminPages(w http.ResponseWriter, r *http.Request) {
-	list, err := s.Store.ListPages(r.Context())
+	list, err := s.db().ListPages(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -60,7 +60,7 @@ func (s *Server) adminPages(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) adminPage(w http.ResponseWriter, r *http.Request) {
-	page, err := s.Store.Page(r.Context(), r.PathValue("slug"))
+	page, err := s.db().Page(r.Context(), r.PathValue("slug"))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -76,7 +76,7 @@ func (s *Server) adminSavePage(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	page, err := s.Store.SavePageDraft(r.Context(), r.PathValue("slug"), body.Title, body.Blocks)
+	page, err := s.db().SavePageDraft(r.Context(), r.PathValue("slug"), body.Title, body.Blocks)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -85,7 +85,7 @@ func (s *Server) adminSavePage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) adminPublishPage(w http.ResponseWriter, r *http.Request) {
-	page, err := s.Store.PublishPage(r.Context(), r.PathValue("slug"))
+	page, err := s.db().PublishPage(r.Context(), r.PathValue("slug"))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -94,7 +94,7 @@ func (s *Server) adminPublishPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) adminDeletePage(w http.ResponseWriter, r *http.Request) {
-	if err := s.Store.DeletePage(r.Context(), r.PathValue("slug")); err != nil {
+	if err := s.db().DeletePage(r.Context(), r.PathValue("slug")); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -102,7 +102,7 @@ func (s *Server) adminDeletePage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) adminChrome(w http.ResponseWriter, r *http.Request) {
-	c, err := s.Store.Chrome(r.Context())
+	c, err := s.db().Chrome(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -115,7 +115,7 @@ func (s *Server) adminSaveChrome(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &raw) {
 		return
 	}
-	c, err := s.Store.SaveChromeDraft(r.Context(), raw)
+	c, err := s.db().SaveChromeDraft(r.Context(), raw)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -124,7 +124,7 @@ func (s *Server) adminSaveChrome(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) adminPublishChrome(w http.ResponseWriter, r *http.Request) {
-	c, err := s.Store.PublishChrome(r.Context())
+	c, err := s.db().PublishChrome(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return

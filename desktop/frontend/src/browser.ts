@@ -31,6 +31,19 @@ export function installBrowserAPI() {
   const App = {
     AssetBase: async () => origin,
     ServerURL: async () => origin,
+    ConnectionStatus: async () => {
+      try {
+        const res = await fetch("/api/health");
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.db === "down") return { ok: false, reason: "нет связи с базой" };
+        return { ok: true, reason: "" };
+      } catch {
+        return { ok: false, reason: "сервер не отвечает" };
+      }
+    },
+    RetryConnection: async () => App.ConnectionStatus(),
+    ConnectionSettings: async () => ({ host: "127.0.0.1", port: "5432", user: "darts", password: "", name: "darts", serverUrl: origin }),
+    SaveConnectionSettings: async () => { throw new Error("настройки подключения меняются в окне мастера"); },
     AdminStatus: () => send("/api/admin/status"),
     AdminSetup: (password: string) => send("/api/admin/setup", { method: "POST", headers: jsonHeaders, body: JSON.stringify({ password }) }),
     AdminLogin: (password: string) => send("/api/admin/login", { method: "POST", headers: jsonHeaders, body: JSON.stringify({ password }) }),
@@ -83,6 +96,8 @@ export function installBrowserAPI() {
     DeleteWorker: (id: string) => send("/api/admin/workers/" + encodeURIComponent(id), { method: "DELETE" }),
     UploadOrderPhoto: (id: string, filename: string, contentBase64: string) => upload("/api/shop/orders/" + encodeURIComponent(id) + "/photo", filename, contentBase64),
     UploadLogo: (filename: string, contentBase64: string) => upload("/api/shop/logo", filename, contentBase64),
+    PickAndUploadLogo: async () => { throw new Error("выбор знака открывается в окне мастера"); },
+    CreateDatabase: async () => ({ ok: false, reason: "создание базы доступно в окне мастера" }),
     ResetLogo: () => send("/api/shop/logo/reset", { method: "POST", headers: jsonHeaders, body: JSON.stringify({}) }),
     UploadSiteImage: (kind: string, label: string, filename: string, contentBase64: string) =>
       upload("/api/shop/images?kind=" + encodeURIComponent(kind) + "&label=" + encodeURIComponent(label), filename, contentBase64),

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nyange33/darts/internal/auth"
@@ -31,6 +32,10 @@ type App struct {
 	AllowAdminSetup bool
 	Production      bool
 	TrustedProxies  []*net.IPNet
+	DBError         string
+	MissingDB       bool
+	mu              sync.Mutex
+	api             *httpapi.Server
 }
 
 // Notice — текст старта, который можно показать целиком: пароля в нём нет.
@@ -61,31 +66,174 @@ func Open() (*App, error) {
 	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "uploads"), 0o755); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	st, err := store.Open(ctx, cfg.DatabaseURL)
-	if err != nil {
-		return nil, err
-	}
-	key, err := loadShopKey(ctx, st, cfg.DataDir)
-	if err != nil {
-		st.Close()
-		return nil, err
-	}
-	if err := initAdmin(ctx, st, cfg); err != nil {
-		st.Close()
-		return nil, err
-	}
-	return &App{
-		Store:           st,
-		ShopKey:         key,
+	app := &App{
 		DataDir:         cfg.DataDir,
 		Addr:            cfg.Addr,
 		ServerURL:       cfg.ServerURL,
 		AllowAdminSetup: !cfg.Production(),
 		Production:      cfg.Production(),
 		TrustedProxies:  trusted,
-	}, nil
+	}
+	if err := app.connect(cfg); err != nil {
+		return nil, err
+	}
+	return app, nil
+}
+
+// Start поднимает приложение даже без базы: окно и /api/health должны открыться.
+func Start() *App {
+	cfg := config.Load()
+	app := &App{
+		DataDir:         cfg.DataDir,
+		Addr:            cfg.Addr,
+		ServerURL:       cfg.ServerURL,
+		AllowAdminSetup: !cfg.Production(),
+		Production:      cfg.Production(),
+	}
+	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "uploads"), 0o755); err != nil {
+		app.DBError = "не удалось создать папку data"
+		return app
+	}
+	trusted, err := httpapi.ParseTrustedProxies(cfg.TrustedProxies)
+	if err != nil {
+		app.DBError = err.Error()
+		return app
+	}
+	app.TrustedProxies = trusted
+	if err := cfg.Validate(); err != nil {
+		app.DBError = err.Error()
+		return app
+	}
+	if cfg.Production() && auth.IsPlaceholder(cfg.AdminPassword) {
+		app.DBError = "DARTS_ADMIN_PASSWORD — известная заглушка, задайте другой пароль"
+		return app
+	}
+	if err := app.connect(cfg); err != nil {
+		problem := config.ClassifyDBError(err, cfg)
+		app.DBError = problem.Reason
+		app.MissingDB = problem.MissingDB
+		if app.DBError == "" {
+			app.DBError = config.ConnectionErrorText(err, cfg)
+		}
+	}
+	return app
+}
+
+func (a *App) connect(cfg config.Config) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st, err := store.OpenConfig(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	key, err := loadShopKey(ctx, st, cfg.DataDir)
+	if err != nil {
+		st.Close()
+		return err
+	}
+	if err := initAdmin(ctx, st, cfg); err != nil {
+		st.Close()
+		return err
+	}
+	if err := st.SeedCompany(ctx, cfg.CompanyName, cfg.CompanyAddress); err != nil {
+		st.Close()
+		return err
+	}
+	a.mu.Lock()
+	old := a.Store
+	a.Store = st
+	a.ShopKey = key
+	a.DataDir = cfg.DataDir
+	a.Addr = cfg.Addr
+	a.ServerURL = cfg.ServerURL
+	a.AllowAdminSetup = !cfg.Production()
+	a.Production = cfg.Production()
+	a.DBError = ""
+	a.MissingDB = false
+	api := a.api
+	a.mu.Unlock()
+	if api != nil {
+		api.AttachStore(st)
+		api.ShopKey = key
+		api.AllowAdminSetup = !cfg.Production()
+		api.Production = cfg.Production()
+	}
+	if old != nil && old != st {
+		old.Close()
+	}
+	return nil
+}
+
+// Reconnect читает config.env заново и открывает базу. Окно не перезапускается.
+func (a *App) Reconnect() error {
+	cfg := config.Load()
+	a.mu.Lock()
+	a.ServerURL = cfg.ServerURL
+	a.Addr = cfg.Addr
+	a.DataDir = cfg.DataDir
+	a.mu.Unlock()
+	if err := cfg.Validate(); err != nil {
+		a.setDBError(err.Error())
+		return err
+	}
+	if cfg.Production() && auth.IsPlaceholder(cfg.AdminPassword) {
+		err := Notice{Text: "DARTS_ADMIN_PASSWORD — известная заглушка, задайте другой пароль"}
+		a.setDBError(err.Text)
+		return err
+	}
+	if err := a.connect(cfg); err != nil {
+		problem := config.ClassifyDBError(err, cfg)
+		a.setDBError(problem.Reason)
+		a.mu.Lock()
+		a.MissingDB = problem.MissingDB
+		a.mu.Unlock()
+		return err
+	}
+	a.mu.Lock()
+	a.MissingDB = false
+	a.mu.Unlock()
+	return nil
+}
+
+// CreateMissingDatabase создаёт базу из config.env, если сервер ответил «база не найдена».
+func (a *App) CreateMissingDatabase() error {
+	cfg := config.Load()
+	if err := store.CreateDatabase(cfg); err != nil {
+		problem := config.ClassifyDBError(err, cfg)
+		if problem.Reason != "" && problem.Reason != "база не найдена" {
+			return errors.New(problem.Reason)
+		}
+		return errors.New("не удалось создать базу")
+	}
+	return a.Reconnect()
+}
+
+func (a *App) setDBError(text string) {
+	a.mu.Lock()
+	a.DBError = text
+	a.mu.Unlock()
+}
+
+func (a *App) Close() {
+	a.mu.Lock()
+	st := a.Store
+	a.Store = nil
+	a.mu.Unlock()
+	if st != nil {
+		st.Close()
+	}
+}
+
+func (a *App) Ready() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.Store != nil && a.DBError == ""
+}
+
+func (a *App) StatusText() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.DBError
 }
 
 func initAdmin(ctx context.Context, st *store.Store, cfg config.Config) error {
@@ -156,16 +304,19 @@ func (a *App) Bind() (net.Listener, error) {
 }
 
 func (a *App) Serve(ln net.Listener, site fs.FS) error {
-	api := (&httpapi.Server{
+	api := &httpapi.Server{
 		Store:           a.Store,
 		ShopKey:         a.ShopKey,
 		DataDir:         a.DataDir,
 		TrustedProxies:  a.TrustedProxies,
 		AllowAdminSetup: a.AllowAdminSetup,
 		Production:      a.Production,
-	}).Handler()
+	}
+	a.mu.Lock()
+	a.api = api
+	a.mu.Unlock()
 	log.Printf("DARTS слушает http://%s", a.Addr)
-	return http.Serve(ln, withSite(api, site))
+	return http.Serve(ln, withSite(api.Handler(), site))
 }
 
 func (a *App) Listen(site fs.FS) error {
@@ -177,17 +328,34 @@ func (a *App) Listen(site fs.FS) error {
 }
 
 func RunSite() {
-	app, err := Open()
-	if err != nil {
-		log.Fatal(FormatOpenError(err))
+	app := Start()
+	defer app.Close()
+	if app.Store == nil {
+		log.Printf("база данных не подключена: %s", app.StatusText())
+		go app.retryUntilReady()
 	}
-	defer app.Store.Close()
 	root, err := fs.Sub(siteassets.FS, "dist")
 	if err != nil {
 		log.Fatal(err)
 	}
 	if err := app.Listen(root); err != nil {
 		log.Fatal(err)
+	}
+}
+
+func (a *App) retryUntilReady() {
+	tick := time.NewTicker(10 * time.Second)
+	defer tick.Stop()
+	for range tick.C {
+		if a.Ready() {
+			return
+		}
+		if err := a.Reconnect(); err != nil {
+			log.Printf("база данных не подключена: %s", a.StatusText())
+			continue
+		}
+		log.Printf("база данных подключена")
+		return
 	}
 }
 
