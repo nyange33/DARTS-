@@ -6,6 +6,11 @@ export function AdminLogin(password) { return window['go']['main']['App']['Admin
 export function Login(login, password) { return window['go']['main']['App']['Login'](login, password); }
 export function AdminLogout() { return window['go']['main']['App']['AdminLogout'](); }
 export function ListOrders(query, status, assignee, limit, offset) { return window['go']['main']['App']['ListOrders'](query, status, assignee, limit, offset); }
+export function ListOrdersSorted(query, status, assignee, sort, dir, limit, offset) { return window['go']['main']['App']['ListOrdersSorted'](query, status, assignee, sort, dir, limit, offset); }
+export function ListChats(query, assignee, limit, offset) { return window['go']['main']['App']['ListChats'](query, assignee, limit, offset); }
+export function MarkChatRead(id) { return window['go']['main']['App']['MarkChatRead'](id); }
+export function DeleteOrderPhoto(id, photoId) { return window['go']['main']['App']['DeleteOrderPhoto'](id, photoId); }
+export function UndoStatus(id) { return window['go']['main']['App']['UndoStatus'](id); }
 export function CreateOrder(input, filename, contentBase64) { return window['go']['main']['App']['CreateOrder'](input, filename, contentBase64); }
 export function GetOrder(id) { return window['go']['main']['App']['GetOrder'](id); }
 export function SetStatus(id, status) { return window['go']['main']['App']['SetStatus'](id, status); }

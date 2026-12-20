@@ -60,6 +60,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/client/support/messages", s.clientSupportPost)
 
 	mux.HandleFunc("GET /api/shop/orders", s.staff(s.list))
+	mux.HandleFunc("GET /api/shop/chats", s.staff(s.listChats))
 	mux.HandleFunc("POST /api/shop/orders", s.staff(s.create))
 	mux.HandleFunc("GET /api/shop/orders/{id}", s.staff(s.get))
 	mux.HandleFunc("DELETE /api/shop/orders/{id}", s.staff(s.deleteOrder))
@@ -76,6 +77,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/shop/support/{id}/messages", s.staff(s.staffSupportPost))
 	mux.HandleFunc("POST /api/shop/support/{id}/assign", s.admin(s.adminAssignSupport))
 	mux.HandleFunc("POST /api/shop/orders/{id}/photo", s.staff(s.uploadPhoto))
+	mux.HandleFunc("DELETE /api/shop/orders/{id}/photos/{photoId}", s.staff(s.deletePhoto))
+	mux.HandleFunc("POST /api/shop/orders/{id}/read", s.staff(s.markRead))
 	mux.HandleFunc("GET /api/admin/status", s.adminStatus)
 	mux.HandleFunc("POST /api/admin/setup", s.adminSetup)
 	mux.HandleFunc("POST /api/admin/login", s.adminLogin)
@@ -353,12 +356,40 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	if account.Role != auth.RoleAdmin {
 		assignee = account.ID
 	}
-	res, err := s.Store.List(r.Context(), q.Get("q"), q.Get("status"), assignee, limit, offset)
+	res, err := s.Store.ListSorted(r.Context(), q.Get("q"), q.Get("status"), assignee, q.Get("sort"), q.Get("dir"), limit, offset)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) listChats(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	offset, _ := strconv.Atoi(q.Get("offset"))
+	account := accountFrom(r)
+	assignee := strings.TrimSpace(q.Get("assignee"))
+	if account.Role != auth.RoleAdmin {
+		assignee = account.ID
+	}
+	res, err := s.Store.ListChats(r.Context(), q.Get("q"), assignee, limit, offset)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) markRead(w http.ResponseWriter, r *http.Request) {
+	if !s.allowOrder(w, r) {
+		return
+	}
+	if err := s.Store.MarkChatRead(r.Context(), r.PathValue("id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) create(w http.ResponseWriter, r *http.Request) {
@@ -495,9 +526,24 @@ func (s *Server) uploadPhoto(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	if err := s.Store.SetPhoto(r.Context(), r.PathValue("id"), name); err != nil {
+	if _, err := s.Store.AddPhoto(r.Context(), r.PathValue("id"), name); err != nil {
 		writeErr(w, err)
 		return
+	}
+	s.get(w, r)
+}
+
+func (s *Server) deletePhoto(w http.ResponseWriter, r *http.Request) {
+	if !s.allowOrder(w, r) {
+		return
+	}
+	path, err := s.Store.DeletePhoto(r.Context(), r.PathValue("id"), r.PathValue("photoId"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if name := filepath.Base(path); name != "" && name != "." && name != string(filepath.Separator) {
+		_ = os.Remove(filepath.Join(s.DataDir, "uploads", name))
 	}
 	s.get(w, r)
 }
@@ -619,9 +665,15 @@ func (s *Server) deleteOrder(w http.ResponseWriter, r *http.Request) {
 	if !s.allowOrder(w, r) {
 		return
 	}
+	paths, _ := s.Store.PhotoPaths(r.Context(), r.PathValue("id"))
 	if err := s.Store.DeleteOrder(r.Context(), r.PathValue("id")); err != nil {
 		writeErr(w, err)
 		return
+	}
+	for _, path := range paths {
+		if name := filepath.Base(path); name != "" && name != "." && name != string(filepath.Separator) {
+			_ = os.Remove(filepath.Join(s.DataDir, "uploads", name))
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

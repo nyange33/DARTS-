@@ -42,13 +42,22 @@ type Order struct {
 	Status          string     `json:"status"`
 	Phrase          string     `json:"phrase,omitempty"`
 	PhotoURL        string     `json:"photoUrl,omitempty"`
+	Photos          []Photo    `json:"photos,omitempty"`
 	AssignedTo      string     `json:"assignedTo,omitempty"`
 	AssigneeName    string     `json:"assigneeName,omitempty"`
 	CreatedAt       time.Time  `json:"createdAt"`
 	IssuedAt        *time.Time `json:"issuedAt,omitempty"`
 	CanUndo         bool       `json:"canUndo,omitempty"`
+	LastBody        string     `json:"lastBody,omitempty"`
+	LastAt          *time.Time `json:"lastAt,omitempty"`
+	Unread          int        `json:"unread,omitempty"`
 	prevStatus      string
 	statusChangedAt *time.Time
+}
+
+type Photo struct {
+	ID  string `json:"id"`
+	URL string `json:"url"`
 }
 
 type Message struct {
@@ -181,7 +190,16 @@ CREATE INDEX IF NOT EXISTS orders_phone_idx ON orders (phone_digits);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS assigned_to uuid;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS prev_status text NOT NULL DEFAULT '';
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS status_changed_at timestamptz;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS staff_read_at timestamptz;
 CREATE INDEX IF NOT EXISTS orders_assigned_idx ON orders (assigned_to);
+
+CREATE TABLE IF NOT EXISTS order_photos (
+    id uuid PRIMARY KEY,
+    order_id uuid NOT NULL REFERENCES orders (id) ON DELETE CASCADE,
+    path text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS order_photos_order_idx ON order_photos (order_id);
 
 CREATE TABLE IF NOT EXISTS messages (
     id uuid PRIMARY KEY,
@@ -294,6 +312,9 @@ END $$;
 		return err
 	}
 	if err := s.seedSite(ctx); err != nil {
+		return err
+	}
+	if err := s.backfillOrderPhotos(ctx); err != nil {
 		return err
 	}
 	return s.AssignOrphanOrders(ctx)
@@ -416,7 +437,14 @@ func (s *Store) OrderByID(ctx context.Context, id string, staff bool) (Order, er
 	if err := checkID(id); err != nil {
 		return Order{}, err
 	}
-	return s.one(ctx, `SELECT `+orderCols+` FROM orders WHERE id = $1`, staff, id)
+	o, err := s.one(ctx, `SELECT `+orderCols+` FROM orders WHERE id = $1`, staff, id)
+	if err != nil {
+		return Order{}, err
+	}
+	if err := s.attachPhotos(ctx, &o); err != nil {
+		return Order{}, err
+	}
+	return o, nil
 }
 
 func (s *Store) OrderByNumber(ctx context.Context, raw string, staff bool) (Order, error) {
@@ -424,7 +452,14 @@ func (s *Store) OrderByNumber(ctx context.Context, raw string, staff bool) (Orde
 	if number == "" {
 		return Order{}, InputError{Msg: "нужен номер заказа"}
 	}
-	return s.one(ctx, `SELECT `+orderCols+` FROM orders WHERE public_number = $1`, staff, number)
+	o, err := s.one(ctx, `SELECT `+orderCols+` FROM orders WHERE public_number = $1`, staff, number)
+	if err != nil {
+		return Order{}, err
+	}
+	if err := s.attachPhotos(ctx, &o); err != nil {
+		return Order{}, err
+	}
+	return o, nil
 }
 
 func (s *Store) OrdersByPhone(ctx context.Context, raw string) ([]Order, error) {
@@ -447,6 +482,10 @@ type ListResult struct {
 }
 
 func (s *Store) List(ctx context.Context, query, statusFilter, assignee string, limit, offset int) (ListResult, error) {
+	return s.ListSorted(ctx, query, statusFilter, assignee, "", "", limit, offset)
+}
+
+func (s *Store) ListSorted(ctx context.Context, query, statusFilter, assignee, sort, dir string, limit, offset int) (ListResult, error) {
 	q := strings.TrimSpace(query)
 	st := strings.TrimSpace(statusFilter)
 	who := strings.TrimSpace(assignee)
@@ -461,7 +500,7 @@ func (s *Store) List(ctx context.Context, query, statusFilter, assignee string, 
 	rows, err := s.pool.Query(ctx, `
 SELECT `+orderCols+` FROM orders
 WHERE `+listFilter+`
-ORDER BY created_at DESC
+ORDER BY `+listOrderBy(sort, dir)+`
 LIMIT $6 OFFSET $7`, escapedQ, rawDigits, phoneDigits, st, who, limit, offset)
 	if err != nil {
 		return ListResult{}, err
@@ -700,8 +739,8 @@ func (s *Store) ConfirmPrice(ctx context.Context, id string) (Order, error) {
 		_ = tx.Commit(ctx)
 		return s.OrderByID(ctx, id, true)
 	}
-	if o.Status != status.Diagnosis {
-		return Order{}, InputError{Msg: "цену подтверждают на диагностике"}
+	if o.Status != status.Diagnosis && o.Status != status.Repair {
+		return Order{}, InputError{Msg: "цену подтверждают на диагностике или в ремонте"}
 	}
 	if _, err := tx.Exec(ctx, `UPDATE orders SET price_confirmed = true WHERE id = $1`, id); err != nil {
 		return Order{}, err
@@ -917,6 +956,9 @@ func (s *Store) DeleteOrder(ctx context.Context, id string) error {
 	if _, err := tx.Exec(ctx, `DELETE FROM messages WHERE order_id = $1`, id); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(ctx, `DELETE FROM order_photos WHERE order_id = $1`, id); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM orders WHERE id = $1`, id); err != nil {
 		return err
 	}
@@ -924,17 +966,8 @@ func (s *Store) DeleteOrder(ctx context.Context, id string) error {
 }
 
 func (s *Store) SetPhoto(ctx context.Context, id, path string) error {
-	if err := checkID(id); err != nil {
-		return err
-	}
-	tag, err := s.pool.Exec(ctx, `UPDATE orders SET photo_path = $1 WHERE id = $2`, path, id)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	_, err := s.AddPhoto(ctx, id, path)
+	return err
 }
 
 func (s *Store) AddImage(ctx context.Context, kind, label, path string) error {
@@ -1140,6 +1173,29 @@ func checkID(id string) error {
 		return InputError{Msg: "некорректный идентификатор"}
 	}
 	return nil
+}
+
+func listOrderBy(sort, dir string) string {
+	col := "created_at"
+	switch strings.TrimSpace(sort) {
+	case "number":
+		col = "public_number"
+	case "client":
+		col = "client_name"
+	case "model":
+		col = "model"
+	case "status":
+		col = "status"
+	case "total":
+		col = "(diagnosis_amount + repair_amount)"
+	case "date":
+		col = "created_at"
+	}
+	order := "DESC"
+	if strings.EqualFold(strings.TrimSpace(dir), "asc") {
+		order = "ASC"
+	}
+	return col + " " + order + ", created_at DESC"
 }
 
 func clampPage(limit, offset int) (int, int) {

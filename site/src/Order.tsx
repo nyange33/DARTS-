@@ -77,7 +77,7 @@ export function StatusPage(props: { onError: (s: string) => void }) {
                     <strong>#{item.number} · {item.model}</strong>
                     <span className="muted">{item.phrase || "Ещё в работе."} · {money(item.total)}</span>
                   </span>
-                  <span className="badge">{item.status}</span>
+                  <span className={`badge st-${item.status}`}>{item.status}</span>
                 </button>
               ))}
             </div>
@@ -127,7 +127,9 @@ export function OrderPage(props: { id: string; address: string; onError: (s: str
               {FLOW.map((st, i) => <span key={st} className={`step ${i === current ? "on" : ""} ${i < current ? "done" : ""}`}>{st === "В ремонте" ? "Ремонт" : st}</span>)}
             </div>
           )}
-          {order.photoUrl && <img className="cover" src={order.photoUrl} alt="Устройство" />}
+          {(order.photos?.length ? order.photos : order.photoUrl ? [{ url: order.photoUrl }] : []).map((photo) => (
+            <img key={photo.url} className="cover" src={photo.url} alt="Устройство" />
+          ))}
           <p>Диагностика {money(order.diagnosisAmount)} · ремонт {money(order.repairAmount)}</p>
           <h2>{money(order.total)}</h2>
           <p className="muted">{order.priceConfirmed ? "Цена подтверждена." : "Это ориентир, пока цена не подтверждена."}</p>
@@ -143,8 +145,10 @@ export function OrderPage(props: { id: string; address: string; onError: (s: str
               }}>Отказаться от ремонта</button>
             </div>
           )}
-          <h2 style={{ marginTop: 18 }}>Чат по заказу</h2>
-          <p className="muted">Пишите мастеру, который ведёт этот ремонт.</p>
+          <div className="chat-head">
+            <h2>Чат по заказу</h2>
+            <p className="muted">Пишите мастеру, который ведёт этот ремонт.</p>
+          </div>
           <div className="chat">
             {messages.map((m) => (
               <div key={m.id} className={`bubble ${m.author}`}>
