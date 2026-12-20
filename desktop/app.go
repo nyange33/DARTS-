@@ -186,7 +186,12 @@ func (a *App) CreateOrder(in store.CreateInput, filename, contentBase64 string) 
 	if raw == nil {
 		return order, nil
 	}
-	return a.uploadOrderPhoto(order.ID, filename, raw)
+	updated, err := a.uploadOrderPhoto(order.ID, filename, raw)
+	if err != nil {
+		// Заказ уже создан: повтор формы не должен плодить второй такой же.
+		return order, nil
+	}
+	return updated, nil
 }
 
 func (a *App) GetOrder(id string) (store.Order, error) {
@@ -198,6 +203,12 @@ func (a *App) GetOrder(id string) (store.Order, error) {
 func (a *App) SetStatus(id, status string) (store.Order, error) {
 	var order store.Order
 	err := a.call(http.MethodPost, "/api/shop/orders/"+url.PathEscape(id)+"/status", map[string]string{"status": status}, &order)
+	return order, err
+}
+
+func (a *App) UndoStatus(id string) (store.Order, error) {
+	var order store.Order
+	err := a.call(http.MethodPost, "/api/shop/orders/"+url.PathEscape(id)+"/undo-status", map[string]any{}, &order)
 	return order, err
 }
 

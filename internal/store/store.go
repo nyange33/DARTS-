@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/big"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -45,6 +46,9 @@ type Order struct {
 	AssigneeName    string     `json:"assigneeName,omitempty"`
 	CreatedAt       time.Time  `json:"createdAt"`
 	IssuedAt        *time.Time `json:"issuedAt,omitempty"`
+	CanUndo         bool       `json:"canUndo,omitempty"`
+	prevStatus      string
+	statusChangedAt *time.Time
 }
 
 type Message struct {
@@ -169,10 +173,14 @@ CREATE TABLE IF NOT EXISTS orders (
     photo_path text NOT NULL DEFAULT '',
     created_at timestamptz NOT NULL DEFAULT now(),
     issued_at timestamptz,
-    assigned_to uuid
+    assigned_to uuid,
+    prev_status text NOT NULL DEFAULT '',
+    status_changed_at timestamptz
 );
 CREATE INDEX IF NOT EXISTS orders_phone_idx ON orders (phone_digits);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS assigned_to uuid;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS prev_status text NOT NULL DEFAULT '';
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS status_changed_at timestamptz;
 CREATE INDEX IF NOT EXISTS orders_assigned_idx ON orders (assigned_to);
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -182,6 +190,7 @@ CREATE TABLE IF NOT EXISTS messages (
     body text NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE INDEX IF NOT EXISTS messages_order_idx ON messages (order_id);
 
 CREATE TABLE IF NOT EXISTS reviews (
     id uuid PRIMARY KEY,
@@ -331,6 +340,11 @@ func (s *Store) CreateOrder(ctx context.Context, in CreateInput) (Order, error) 
 	if utf8.RuneCountInString(fault) > 2000 {
 		return Order{}, InputError{Msg: "неисправность слишком длинная"}
 	}
+	serial := strings.TrimSpace(in.SerialNumber)
+	kit := strings.TrimSpace(in.Kit)
+	if utf8.RuneCountInString(serial) > 80 || utf8.RuneCountInString(kit) > 80 {
+		return Order{}, InputError{Msg: "серийный номер или комплект слишком длинные"}
+	}
 	digits, err := phone.Normalize(in.Phone)
 	if err != nil {
 		return Order{}, InputError{Msg: err.Error()}
@@ -342,23 +356,31 @@ func (s *Store) CreateOrder(ctx context.Context, in CreateInput) (Order, error) 
 	if err != nil {
 		return Order{}, err
 	}
-	number, err := s.freeNumber(ctx)
-	if err != nil {
-		return Order{}, err
-	}
 	id := uuid.NewString()
 	var assigned any
 	if assignee != "" {
 		assigned = assignee
 	}
-	_, err = s.pool.Exec(ctx, `
+	// freeNumber проверяет занятость заранее, но два создания могут взять один номер.
+	// Уникальный индекс тогда отвечает 23505 — берём другой номер и пишем снова.
+	var number string
+	for attempt := 0; attempt < 8; attempt++ {
+		number, err = s.freeNumber(ctx)
+		if err != nil {
+			return Order{}, err
+		}
+		_, err = s.pool.Exec(ctx, `
 INSERT INTO orders (id, public_number, client_name, phone_digits, model, serial_number, kit, fault, diagnosis_amount, repair_amount, status, assigned_to)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-		id, number, name, digits, model, strings.TrimSpace(in.SerialNumber), strings.TrimSpace(in.Kit), fault, in.DiagnosisAmount, in.RepairAmount, status.Accepted, assigned)
-	if err != nil {
-		return Order{}, err
+			id, number, name, digits, model, serial, kit, fault, in.DiagnosisAmount, in.RepairAmount, status.Accepted, assigned)
+		if err == nil {
+			return s.OrderByID(ctx, id, true)
+		}
+		if !isUnique(err) {
+			return Order{}, err
+		}
 	}
-	return s.OrderByID(ctx, id, true)
+	return Order{}, fmt.Errorf("не удалось выдать номер заказа")
 }
 
 func (s *Store) freeNumber(ctx context.Context) (string, error) {
@@ -431,15 +453,16 @@ func (s *Store) List(ctx context.Context, query, statusFilter, assignee string, 
 	rawDigits := digitsOnly(q)
 	phoneDigits := phoneSearchDigits(q)
 	limit, offset = clampPage(limit, offset)
+	escapedQ := escapeLike(q)
 	var matched int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM orders WHERE `+listFilter, q, rawDigits, phoneDigits, st, who).Scan(&matched); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM orders WHERE `+listFilter, escapedQ, rawDigits, phoneDigits, st, who).Scan(&matched); err != nil {
 		return ListResult{}, err
 	}
 	rows, err := s.pool.Query(ctx, `
 SELECT `+orderCols+` FROM orders
 WHERE `+listFilter+`
 ORDER BY created_at DESC
-LIMIT $6 OFFSET $7`, q, rawDigits, phoneDigits, st, who, limit, offset)
+LIMIT $6 OFFSET $7`, escapedQ, rawDigits, phoneDigits, st, who, limit, offset)
 	if err != nil {
 		return ListResult{}, err
 	}
@@ -462,7 +485,9 @@ WHERE ($1 = '' OR assigned_to::text = $1)`, who).Scan(&c.Total, &c.InWork, &c.Re
 	return ListResult{Orders: list, Counts: c, Matched: matched}, nil
 }
 
-const orderCols = `id::text, public_number, client_name, phone_digits, model, serial_number, kit, fault, diagnosis_amount, repair_amount, price_confirmed, status, photo_path, created_at, issued_at, COALESCE(assigned_to::text, ''), COALESCE((SELECT CASE WHEN name <> '' THEN name ELSE login END FROM users WHERE users.id = orders.assigned_to), '')`
+const orderCols = `id::text, public_number, client_name, phone_digits, model, serial_number, kit, fault, diagnosis_amount, repair_amount, price_confirmed, status, photo_path, created_at, issued_at, COALESCE(assigned_to::text, ''), COALESCE((SELECT CASE WHEN name <> '' THEN name ELSE login END FROM users WHERE users.id = orders.assigned_to), ''), COALESCE(prev_status, ''), status_changed_at`
+
+const undoWindow = 10 * time.Second
 
 func (s *Store) one(ctx context.Context, sql string, staff bool, arg any) (Order, error) {
 	row := s.pool.QueryRow(ctx, sql, arg)
@@ -477,26 +502,17 @@ type scanner interface{ Scan(dest ...any) error }
 
 func scanOrder(row scanner, staff bool) (Order, error) {
 	var o Order
-	var digits, photo, assigned, assigneeName string
-	var issued *time.Time
-	err := row.Scan(&o.ID, &o.Number, &o.ClientName, &digits, &o.Model, &o.SerialNumber, &o.Kit, &o.Fault, &o.DiagnosisAmount, &o.RepairAmount, &o.PriceConfirmed, &o.Status, &photo, &o.CreatedAt, &issued, &assigned, &assigneeName)
+	var digits, photo, assigned, assigneeName, prevStatus string
+	var issued, changedAt *time.Time
+	err := row.Scan(&o.ID, &o.Number, &o.ClientName, &digits, &o.Model, &o.SerialNumber, &o.Kit, &o.Fault, &o.DiagnosisAmount, &o.RepairAmount, &o.PriceConfirmed, &o.Status, &photo, &o.CreatedAt, &issued, &assigned, &assigneeName, &prevStatus, &changedAt)
 	if err != nil {
 		return Order{}, err
 	}
 	o.Total = o.DiagnosisAmount + o.RepairAmount
 	o.IssuedAt = issued
-	label := ""
-	if issued != nil {
-		label = issued.Format("2 January")
-		months := map[string]string{
-			"January": "января", "February": "февраля", "March": "марта", "April": "апреля",
-			"May": "мая", "June": "июня", "July": "июля", "August": "августа",
-			"September": "сентября", "October": "октября", "November": "ноября", "December": "декабря",
-		}
-		for en, ru := range months {
-			label = strings.ReplaceAll(label, en, ru)
-		}
-	}
+	o.prevStatus = prevStatus
+	o.statusChangedAt = changedAt
+	label := issuedLabel(issued)
 	o.Phrase = status.ClientPhrase(o.Status, label)
 	if photo != "" {
 		o.PhotoURL = "/uploads/" + photo
@@ -505,6 +521,7 @@ func scanOrder(row scanner, staff bool) (Order, error) {
 		o.Phone = phone.Display(digits)
 		o.AssignedTo = assigned
 		o.AssigneeName = assigneeName
+		o.CanUndo = undoOpen(prevStatus, changedAt, time.Now())
 	} else {
 		o.SerialNumber = ""
 		o.Kit = ""
@@ -551,7 +568,7 @@ func (s *Store) SetStatus(ctx context.Context, id, to string) (Order, error) {
 	if to == status.Issued {
 		issued = time.Now()
 	}
-	if _, err := tx.Exec(ctx, `UPDATE orders SET status = $1, issued_at = COALESCE($2, issued_at) WHERE id = $3`, to, issued, id); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE orders SET status = $1, issued_at = COALESCE($2, issued_at), prev_status = $3, status_changed_at = now() WHERE id = $4`, to, issued, o.Status, id); err != nil {
 		return Order{}, err
 	}
 	if to == status.Ready {
@@ -560,6 +577,48 @@ func (s *Store) SetStatus(ctx context.Context, id, to string) (Order, error) {
 			return Order{}, err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO messages (id, order_id, author, body) VALUES ($1,$2,'system',$3)`, uuid.NewString(), id, status.ReadyLine(addr)); err != nil {
+			return Order{}, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Order{}, err
+	}
+	return s.OrderByID(ctx, id, true)
+}
+
+// UndoStatus возвращает заказ на предыдущий статус, если прошло не больше 10 секунд.
+// Из «Выдан» и «Отменён» обычный переход закрыт, откат за это окно разрешён.
+func (s *Store) UndoStatus(ctx context.Context, id string) (Order, error) {
+	if err := checkID(id); err != nil {
+		return Order{}, err
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Order{}, err
+	}
+	defer tx.Rollback(ctx)
+	o, err := s.lock(ctx, tx, id)
+	if err != nil {
+		return Order{}, err
+	}
+	if !undoOpen(o.prevStatus, o.statusChangedAt, time.Now()) {
+		return Order{}, InputError{Msg: "отменить можно только сразу после смены статуса"}
+	}
+	prev := o.prevStatus
+	var issued any
+	if prev != status.Issued {
+		issued = nil
+	} else {
+		issued = o.IssuedAt
+	}
+	if _, err := tx.Exec(ctx, `UPDATE orders SET status = $1, issued_at = $2, prev_status = '', status_changed_at = NULL WHERE id = $3`, prev, issued, id); err != nil {
+		return Order{}, err
+	}
+	if o.Status == status.Ready {
+		if _, err := tx.Exec(ctx, `
+DELETE FROM messages WHERE id = (
+  SELECT id FROM messages WHERE order_id = $1 AND author = 'system' ORDER BY created_at DESC LIMIT 1
+)`, id); err != nil {
 			return Order{}, err
 		}
 	}
@@ -673,7 +732,7 @@ func (s *Store) Reject(ctx context.Context, id string) (Order, error) {
 	if o.Status != status.Diagnosis && o.Status != status.Accepted {
 		return Order{}, InputError{Msg: "отказаться можно до начала ремонта"}
 	}
-	if _, err := tx.Exec(ctx, `UPDATE orders SET status = $1 WHERE id = $2`, status.Cancelled, id); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE orders SET status = $1, prev_status = $2, status_changed_at = now() WHERE id = $3`, status.Cancelled, o.Status, id); err != nil {
 		return Order{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -747,10 +806,8 @@ func (s *Store) SaveSettings(ctx context.Context, name, color, address string) (
 		return Settings{}, InputError{Msg: "название длиннее 24 знаков"}
 	}
 	address = strings.TrimSpace(address)
-	if address == "" {
-		if err := s.pool.QueryRow(ctx, `SELECT address FROM settings WHERE id = 1`).Scan(&address); err != nil {
-			return Settings{}, err
-		}
+	if utf8.RuneCountInString(address) > 200 {
+		return Settings{}, InputError{Msg: "адрес слишком длинный"}
 	}
 	_, err := s.pool.Exec(ctx, `UPDATE settings SET name = $1, color = $2, address = $3 WHERE id = 1`, name, color, address)
 	if err != nil {
@@ -884,6 +941,9 @@ func (s *Store) AddImage(ctx context.Context, kind, label, path string) error {
 	if kind != "cover" && kind != "gallery" {
 		kind = "gallery"
 	}
+	if utf8.RuneCountInString(strings.TrimSpace(label)) > 80 {
+		return InputError{Msg: "подпись слишком длинная"}
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -900,12 +960,16 @@ func (s *Store) AddImage(ctx context.Context, kind, label, path string) error {
 	return tx.Commit(ctx)
 }
 
-func (s *Store) DeleteImage(ctx context.Context, id string) error {
+func (s *Store) DeleteImage(ctx context.Context, id string) (string, error) {
 	if err := checkID(id); err != nil {
-		return err
+		return "", err
 	}
-	_, err := s.pool.Exec(ctx, `DELETE FROM site_images WHERE id = $1`, id)
-	return err
+	var path string
+	err := s.pool.QueryRow(ctx, `DELETE FROM site_images WHERE id = $1 RETURNING path`, id).Scan(&path)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return path, err
 }
 
 type SiteImage struct {
@@ -939,6 +1003,9 @@ func (s *Store) AddReview(ctx context.Context, name, body string, stars int) (Re
 	body = strings.TrimSpace(body)
 	if name == "" || body == "" || stars < 1 || stars > 5 {
 		return Review{}, InputError{Msg: "нужны имя, текст и от 1 до 5 звёзд"}
+	}
+	if utf8.RuneCountInString(name) > 80 || utf8.RuneCountInString(body) > 1000 {
+		return Review{}, InputError{Msg: "имя или текст отзыва слишком длинные"}
 	}
 	r := Review{ID: uuid.NewString(), Name: name, Body: body, Stars: stars, Published: false, CreatedAt: time.Now().UTC()}
 	_, err := s.pool.Exec(ctx, `INSERT INTO reviews (id, name, body, stars, published, created_at) VALUES ($1,$2,$3,$4,false,$5)`, r.ID, r.Name, r.Body, r.Stars, r.CreatedAt)
@@ -1004,6 +1071,54 @@ const listFilter = `
    OR ($3 <> '' AND phone_digits LIKE '%' || $3 || '%'))
 AND ($4 = '' OR status = $4)
 AND ($5 = '' OR assigned_to::text = $5)`
+
+// escapeLike экранирует \, % и _ для ILIKE. В Postgres обратный слэш —
+// символ экранирования по умолчанию, отдельный ESCAPE не нужен.
+func escapeLike(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `%`, `\%`)
+	s = strings.ReplaceAll(s, `_`, `\_`)
+	return s
+}
+
+var (
+	moscowOnce sync.Once
+	moscowLoc  *time.Location
+)
+
+func moscow() *time.Location {
+	moscowOnce.Do(func() {
+		loc, err := time.LoadLocation("Europe/Moscow")
+		if err != nil {
+			loc = time.FixedZone("MSK", 3*60*60)
+		}
+		moscowLoc = loc
+	})
+	return moscowLoc
+}
+
+func issuedLabel(issued *time.Time) string {
+	if issued == nil {
+		return ""
+	}
+	label := issued.In(moscow()).Format("2 January")
+	months := map[string]string{
+		"January": "января", "February": "февраля", "March": "марта", "April": "апреля",
+		"May": "мая", "June": "июня", "July": "июля", "August": "августа",
+		"September": "сентября", "October": "октября", "November": "ноября", "December": "декабря",
+	}
+	for en, ru := range months {
+		label = strings.ReplaceAll(label, en, ru)
+	}
+	return label
+}
+
+func undoOpen(prev string, changedAt *time.Time, now time.Time) bool {
+	if prev == "" || changedAt == nil {
+		return false
+	}
+	return now.Sub(*changedAt) <= undoWindow && now.Sub(*changedAt) >= 0
+}
 
 func deadlock(err error) bool {
 	var pgErr *pgconn.PgError

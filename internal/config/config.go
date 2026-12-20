@@ -45,11 +45,11 @@ func Load() Config {
 		apply(parse(path), &cfg)
 	}
 	apply(environ(), &cfg)
-	if cfg.DatabaseURL == "" {
-		cfg.DatabaseURL = urlFor(cfg)
-	}
 	if strings.TrimSpace(cfg.Env) == "" {
 		cfg.Env = "local"
+	}
+	if cfg.DatabaseURL == "" {
+		cfg.DatabaseURL = urlFor(cfg)
 	}
 	if strings.TrimSpace(cfg.ServerURL) == "" {
 		cfg.ServerURL = "http://127.0.0.1:8741"
@@ -63,9 +63,17 @@ func urlFor(cfg Config) string {
 		User:     url.UserPassword(cfg.User, cfg.Password),
 		Host:     net.JoinHostPort(cfg.Host, cfg.Port),
 		Path:     "/" + cfg.Name,
-		RawQuery: "sslmode=disable",
+		RawQuery: "sslmode=" + sslMode(cfg),
 	}
 	return u.String()
+}
+
+// sslMode: локальная база обычно без TLS. На сервере сначала пробуем TLS.
+func sslMode(cfg Config) string {
+	if cfg.Production() {
+		return "prefer"
+	}
+	return "disable"
 }
 
 func find() string {
