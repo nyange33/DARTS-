@@ -183,6 +183,7 @@ tbody tr:hover td { background: #f8fafc; }
 .field.wide { grid-column: 1 / -1; }
 .req { color: #d92d20; }
 .drop {
+  margin-top: 12px;
   border: 1px dashed #d0d5dd; border-radius: 12px; padding: 16px; text-align: center;
   color: var(--muted); background: #fbfcfe; cursor: pointer;
 }

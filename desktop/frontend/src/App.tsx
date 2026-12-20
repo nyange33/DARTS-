@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import * as api from "../wailsjs/go/main/App";
+import { UndoStatus } from "./undo";
 
 type Order = {
   id: string;
@@ -19,6 +20,7 @@ type Order = {
   assignedTo?: string;
   assigneeName?: string;
   createdAt: string;
+  canUndo?: boolean;
 };
 
 type Staff = { needsSetup: boolean; loggedIn: boolean; role: string; login: string; name: string; id: string };
@@ -721,9 +723,18 @@ function Card(props: {
       <button className="link" onClick={props.onBack}>← К списку заказов</button>
       <div className="steps">
         {FLOW.map((st) => (
-          <button key={st} className={props.order.status === st ? "on" : ""} onClick={() => run(() => api.SetStatus(props.order.id, st))}>{st}</button>
+          <button key={st} className={props.order.status === st ? "on" : ""} onClick={() => {
+            if (props.order.status !== st && (st === "Готов" || st === "Выдан") && !window.confirm(`Поставить статус «${st}»?`)) return;
+            void run(() => api.SetStatus(props.order.id, st));
+          }}>{st}</button>
         ))}
-        <button className={props.order.status === "Отменён" ? "on" : "cancel"} onClick={() => run(() => api.SetStatus(props.order.id, "Отменён"))}>Отменён</button>
+        <button className={props.order.status === "Отменён" ? "on" : "cancel"} onClick={() => {
+          if (props.order.status !== "Отменён" && !window.confirm("Отменить заказ?")) return;
+          void run(() => api.SetStatus(props.order.id, "Отменён"));
+        }}>Отменён</button>
+        {props.order.canUndo && (
+          <button className="link" onClick={() => run(() => UndoStatus(props.order.id) as Promise<Order>)}>Отменить шаг</button>
+        )}
       </div>
       <div className="grid-2">
         <section className="card">

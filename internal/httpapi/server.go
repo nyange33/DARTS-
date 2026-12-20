@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -63,6 +64,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/shop/orders/{id}", s.staff(s.get))
 	mux.HandleFunc("DELETE /api/shop/orders/{id}", s.staff(s.deleteOrder))
 	mux.HandleFunc("POST /api/shop/orders/{id}/status", s.staff(s.setStatus))
+	mux.HandleFunc("POST /api/shop/orders/{id}/undo-status", s.staff(s.undoStatus))
 	mux.HandleFunc("POST /api/shop/orders/{id}/price", s.staff(s.setPrice))
 	mux.HandleFunc("POST /api/shop/orders/{id}/confirm", s.staff(s.confirm))
 	mux.HandleFunc("POST /api/shop/orders/{id}/assign", s.admin(s.assignOrder))
@@ -406,6 +408,18 @@ func (s *Server) setStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, o)
 }
 
+func (s *Server) undoStatus(w http.ResponseWriter, r *http.Request) {
+	if !s.allowOrder(w, r) {
+		return
+	}
+	o, err := s.Store.UndoStatus(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, o)
+}
+
 func (s *Server) setPrice(w http.ResponseWriter, r *http.Request) {
 	if !s.allowOrder(w, r) {
 		return
@@ -506,9 +520,13 @@ func (s *Server) uploadSiteImage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteImage(w http.ResponseWriter, r *http.Request) {
-	if err := s.Store.DeleteImage(r.Context(), r.PathValue("id")); err != nil {
+	path, err := s.Store.DeleteImage(r.Context(), r.PathValue("id"))
+	if err != nil {
 		writeErr(w, err)
 		return
+	}
+	if name := filepath.Base(path); name != "" && name != "." && name != string(filepath.Separator) {
+		_ = os.Remove(filepath.Join(s.DataDir, "uploads", name))
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

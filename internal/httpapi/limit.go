@@ -55,7 +55,9 @@ func (l *windowLimit) evict(now time.Time) {
 var attempts = windowLimit{m: map[string]attemptWindow{}}
 
 func resetAttempts() {
-	attempts = windowLimit{m: map[string]attemptWindow{}}
+	attempts.mu.Lock()
+	defer attempts.mu.Unlock()
+	attempts.m = map[string]attemptWindow{}
 }
 
 // ParseTrustedProxies разбирает список IP и сетей через запятую.

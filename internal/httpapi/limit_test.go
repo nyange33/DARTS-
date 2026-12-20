@@ -33,6 +33,26 @@ func TestEvictsExpiredAttempts(t *testing.T) {
 	}
 }
 
+func TestResetAttemptsClearsUnderLock(t *testing.T) {
+	resetAttempts()
+	t.Cleanup(resetAttempts)
+	done := make(chan struct{})
+	go func() {
+		for i := 0; i < 200; i++ {
+			AllowKeyed("admin", "198.51.100.9")
+		}
+		close(done)
+	}()
+	for i := 0; i < 50; i++ {
+		resetAttempts()
+	}
+	<-done
+	resetAttempts()
+	if !AllowKeyed("admin", "198.51.100.9") {
+		t.Fatal("limit stayed after reset")
+	}
+}
+
 func TestAdminLimitDoesNotLockOtherAddresses(t *testing.T) {
 	resetAttempts()
 	t.Cleanup(resetAttempts)
