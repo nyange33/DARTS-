@@ -30,3 +30,6 @@ export function CreateWorker(login, name, password) { return window['go']['main'
 export function UpdateWorker(id, login, name, blocked) { return window['go']['main']['App']['UpdateWorker'](id, login, name, blocked); }
 export function ResetWorkerPassword(id, password) { return window['go']['main']['App']['ResetWorkerPassword'](id, password); }
 export function DeleteWorker(id) { return window['go']['main']['App']['DeleteWorker'](id); }
+export function SupportChats() { return window['go']['main']['App']['SupportChats'](); }
+export function SupportMessages(id) { return window['go']['main']['App']['SupportMessages'](id); }
+export function PostSupportMessage(id, body) { return window['go']['main']['App']['PostSupportMessage'](id, body); }

@@ -1,0 +1,100 @@
+# AI-agent ignore: generated, binary, secret, and bulky files.
+# Keep source, docs, and lockfile-adjacent package.json readable.
+
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Build / dist / out
+dist/
+**/dist/
+build/
+**/build/
+out/
+**/out/
+desktop/frontend/dist/
+desktop/build/
+desktop/build/bin/
+internal/siteassets/dist/
+
+# Generated Wails bindings
+frontend/wailsjs/
+desktop/frontend/wailsjs/
+**/wailsjs/
+
+# Lockfiles and checksums
+package-lock.json
+**/package-lock.json
+yarn.lock
+**/yarn.lock
+pnpm-lock.yaml
+**/pnpm-lock.yaml
+go.sum
+**/go.sum
+
+# Runtime data and uploads
+data/
+data/uploads/
+**/data/
+**/data/uploads/
+
+# Binaries and installers
+*.exe
+*.dll
+*.so
+*.dylib
+*.app
+desktop/installer/*.exe
+
+# Images, media, fonts
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+*.ico
+*.svg
+*.woff
+*.woff2
+*.ttf
+*.otf
+*.eot
+*.mp4
+*.webm
+*.mp3
+
+# Source maps
+*.map
+**/*.map
+
+# Coverage
+coverage/
+**/coverage/
+*.cover
+*.out
+
+# Logs
+*.log
+**/*.log
+logs/
+**/logs/
+
+# Backups
+backups/
+**/backups/
+deploy/backups/
+*.bak
+*.backup
+*~
+
+# Secrets and local env
+.env
+.env.*
+**/.env
+**/.env.*
+config.env
+deploy/.env
+
+# Vendored Go modules
+vendor/
+**/vendor/
