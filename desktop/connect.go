@@ -16,11 +16,13 @@ func configServerURL() string {
 
 // ConnStatus — состояние полосы «База данных не подключена».
 type ConnStatus struct {
-	OK     bool   `json:"ok"`
-	Reason string `json:"reason"`
+	OK        bool   `json:"ok"`
+	Reason    string `json:"reason"`
+	MissingDB bool   `json:"missingDb"`
 }
 
 func (a *App) ConnectionStatus() ConnStatus {
+	defer logPanic("ConnectionStatus")
 	if a.backend == nil {
 		return ConnStatus{Reason: "сервер не запущен"}
 	}
@@ -35,10 +37,11 @@ func (a *App) ConnectionStatus() ConnStatus {
 	if reason == "" {
 		reason = "нет связи с базой"
 	}
-	return ConnStatus{Reason: reason}
+	return ConnStatus{Reason: reason, MissingDB: a.backend.MissingDB}
 }
 
 func (a *App) RetryConnection() ConnStatus {
+	defer logPanic("RetryConnection")
 	if a.backend == nil {
 		return ConnStatus{Reason: "сервер не запущен"}
 	}
@@ -52,10 +55,23 @@ func (a *App) RetryConnection() ConnStatus {
 }
 
 func (a *App) ConnectionSettings() config.ConnSettings {
+	defer logPanic("ConnectionSettings")
 	return config.CurrentConnection()
 }
 
+func (a *App) CreateDatabase() (ConnStatus, error) {
+	defer logPanic("CreateDatabase")
+	if a.backend == nil {
+		return ConnStatus{Reason: "сервер не запущен"}, errors.New("сервер не запущен")
+	}
+	if err := a.backend.CreateMissingDatabase(); err != nil {
+		return a.ConnectionStatus(), err
+	}
+	return a.RetryConnection(), nil
+}
+
 func (a *App) SaveConnectionSettings(host, port, user, password, name, serverURL string) (ConnStatus, error) {
+	defer logPanic("SaveConnectionSettings")
 	if strings.TrimSpace(password) == "" {
 		password = config.CurrentConnection().Password
 	}

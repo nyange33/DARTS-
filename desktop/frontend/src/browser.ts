@@ -96,6 +96,8 @@ export function installBrowserAPI() {
     DeleteWorker: (id: string) => send("/api/admin/workers/" + encodeURIComponent(id), { method: "DELETE" }),
     UploadOrderPhoto: (id: string, filename: string, contentBase64: string) => upload("/api/shop/orders/" + encodeURIComponent(id) + "/photo", filename, contentBase64),
     UploadLogo: (filename: string, contentBase64: string) => upload("/api/shop/logo", filename, contentBase64),
+    PickAndUploadLogo: async () => { throw new Error("выбор знака открывается в окне мастера"); },
+    CreateDatabase: async () => ({ ok: false, reason: "создание базы доступно в окне мастера" }),
     ResetLogo: () => send("/api/shop/logo/reset", { method: "POST", headers: jsonHeaders, body: JSON.stringify({}) }),
     UploadSiteImage: (kind: string, label: string, filename: string, contentBase64: string) =>
       upload("/api/shop/images?kind=" + encodeURIComponent(kind) + "&label=" + encodeURIComponent(label), filename, contentBase64),

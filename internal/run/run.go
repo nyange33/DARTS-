@@ -33,6 +33,7 @@ type App struct {
 	Production      bool
 	TrustedProxies  []*net.IPNet
 	DBError         string
+	MissingDB       bool
 	mu              sync.Mutex
 	api             *httpapi.Server
 }
@@ -108,7 +109,9 @@ func Start() *App {
 		return app
 	}
 	if err := app.connect(cfg); err != nil {
-		app.DBError = config.BannerReason(err, cfg)
+		problem := config.ClassifyDBError(err, cfg)
+		app.DBError = problem.Reason
+		app.MissingDB = problem.MissingDB
 		if app.DBError == "" {
 			app.DBError = config.ConnectionErrorText(err, cfg)
 		}
@@ -119,7 +122,7 @@ func Start() *App {
 func (a *App) connect(cfg config.Config) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	st, err := store.Open(ctx, cfg.DatabaseURL)
+	st, err := store.OpenConfig(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -146,6 +149,7 @@ func (a *App) connect(cfg config.Config) error {
 	a.AllowAdminSetup = !cfg.Production()
 	a.Production = cfg.Production()
 	a.DBError = ""
+	a.MissingDB = false
 	api := a.api
 	a.mu.Unlock()
 	if api != nil {
@@ -178,11 +182,30 @@ func (a *App) Reconnect() error {
 		return err
 	}
 	if err := a.connect(cfg); err != nil {
-		reason := config.BannerReason(err, cfg)
-		a.setDBError(reason)
+		problem := config.ClassifyDBError(err, cfg)
+		a.setDBError(problem.Reason)
+		a.mu.Lock()
+		a.MissingDB = problem.MissingDB
+		a.mu.Unlock()
 		return err
 	}
+	a.mu.Lock()
+	a.MissingDB = false
+	a.mu.Unlock()
 	return nil
+}
+
+// CreateMissingDatabase создаёт базу из config.env, если сервер ответил «база не найдена».
+func (a *App) CreateMissingDatabase() error {
+	cfg := config.Load()
+	if err := store.CreateDatabase(cfg); err != nil {
+		problem := config.ClassifyDBError(err, cfg)
+		if problem.Reason != "" && problem.Reason != "база не найдена" {
+			return errors.New(problem.Reason)
+		}
+		return errors.New("не удалось создать базу")
+	}
+	return a.Reconnect()
 }
 
 func (a *App) setDBError(text string) {

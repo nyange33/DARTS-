@@ -11,7 +11,6 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -63,6 +62,7 @@ func (a *App) startup(ctx context.Context) {
 }
 
 func (a *App) retryLoop() {
+	defer logPanic("retryLoop")
 	tick := time.NewTicker(10 * time.Second)
 	defer tick.Stop()
 	for {
@@ -81,6 +81,7 @@ func (a *App) retryLoop() {
 func (a *App) AssetBase() string { return a.base }
 
 func (a *App) ServerURL() string {
+	defer logPanic("ServerURL")
 	if a.backend == nil || strings.TrimSpace(a.backend.ServerURL) == "" {
 		return "http://127.0.0.1:8741"
 	}
@@ -92,12 +93,14 @@ func (a *App) use(base string) {
 }
 
 func (a *App) AdminStatus() (AdminStatus, error) {
+	defer logPanic("AdminStatus")
 	var status AdminStatus
 	err := a.call(http.MethodGet, "/api/admin/status", nil, &status)
 	return status, err
 }
 
 func (a *App) AdminSetup(password string) error {
+	defer logPanic("AdminSetup")
 	if !httpapi.AllowKeyed("admin", "desktop") {
 		return errors.New("слишком много попыток, подождите")
 	}
@@ -105,11 +108,13 @@ func (a *App) AdminSetup(password string) error {
 }
 
 func (a *App) AdminLogin(password string) error {
+	defer logPanic("AdminLogin")
 	_, err := a.Login("", password)
 	return err
 }
 
 func (a *App) Login(login, password string) (AdminStatus, error) {
+	defer logPanic("Login")
 	if !httpapi.AllowKeyed("admin", "desktop") {
 		return AdminStatus{}, errors.New("слишком много попыток, подождите")
 	}
@@ -144,6 +149,7 @@ func (a *App) Login(login, password string) (AdminStatus, error) {
 }
 
 func (a *App) AdminLogout() error {
+	defer logPanic("AdminLogout")
 	a.mu.Lock()
 	token := a.token
 	a.mu.Unlock()
@@ -174,10 +180,12 @@ func (a *App) logoutToken(token string) error {
 }
 
 func (a *App) ListOrders(query, status, assignee string, limit, offset int) (store.ListResult, error) {
+	defer logPanic("ListOrders")
 	return a.ListOrdersSorted(query, status, assignee, "", "", limit, offset)
 }
 
 func (a *App) ListOrdersSorted(query, status, assignee, sort, dir string, limit, offset int) (store.ListResult, error) {
+	defer logPanic("ListOrdersSorted")
 	q := url.Values{}
 	q.Set("q", query)
 	q.Set("status", status)
@@ -195,6 +203,7 @@ func (a *App) ListOrdersSorted(query, status, assignee, sort, dir string, limit,
 }
 
 func (a *App) CreateOrder(in store.CreateInput, filename, contentBase64 string) (store.Order, error) {
+	defer logPanic("CreateOrder")
 	var raw []byte
 	if strings.TrimSpace(contentBase64) != "" {
 		var err error
@@ -202,9 +211,12 @@ func (a *App) CreateOrder(in store.CreateInput, filename, contentBase64 string) 
 		if err != nil {
 			return store.Order{}, err
 		}
-		if err := checkImage(filename, raw); err != nil {
+		prepared, ext, err := files.Prepare(filename, raw)
+		if err != nil {
 			return store.Order{}, err
 		}
+		raw = prepared
+		filename = "photo" + ext
 	}
 	var order store.Order
 	if err := a.call(http.MethodPost, "/api/shop/orders", in, &order); err != nil {
@@ -222,6 +234,7 @@ func (a *App) CreateOrder(in store.CreateInput, filename, contentBase64 string) 
 }
 
 func (a *App) ListChats(query, assignee string, limit, offset int) (store.ListResult, error) {
+	defer logPanic("ListChats")
 	q := url.Values{}
 	q.Set("q", query)
 	q.Set("assignee", assignee)
@@ -236,34 +249,40 @@ func (a *App) ListChats(query, assignee string, limit, offset int) (store.ListRe
 }
 
 func (a *App) MarkChatRead(id string) error {
+	defer logPanic("MarkChatRead")
 	return a.call(http.MethodPost, "/api/shop/orders/"+url.PathEscape(id)+"/read", map[string]any{}, nil)
 }
 
 func (a *App) DeleteOrderPhoto(id, photoID string) (store.Order, error) {
+	defer logPanic("DeleteOrderPhoto")
 	var order store.Order
 	err := a.call(http.MethodDelete, "/api/shop/orders/"+url.PathEscape(id)+"/photos/"+url.PathEscape(photoID), nil, &order)
 	return order, err
 }
 
 func (a *App) GetOrder(id string) (store.Order, error) {
+	defer logPanic("GetOrder")
 	var order store.Order
 	err := a.call(http.MethodGet, "/api/shop/orders/"+url.PathEscape(id), nil, &order)
 	return order, err
 }
 
 func (a *App) SetStatus(id, status string) (store.Order, error) {
+	defer logPanic("SetStatus")
 	var order store.Order
 	err := a.call(http.MethodPost, "/api/shop/orders/"+url.PathEscape(id)+"/status", map[string]string{"status": status}, &order)
 	return order, err
 }
 
 func (a *App) UndoStatus(id string) (store.Order, error) {
+	defer logPanic("UndoStatus")
 	var order store.Order
 	err := a.call(http.MethodPost, "/api/shop/orders/"+url.PathEscape(id)+"/undo-status", map[string]any{}, &order)
 	return order, err
 }
 
 func (a *App) SetPrice(id string, diagnosis, repair int) (store.Order, error) {
+	defer logPanic("SetPrice")
 	var order store.Order
 	err := a.call(http.MethodPost, "/api/shop/orders/"+url.PathEscape(id)+"/price", map[string]int{
 		"diagnosisAmount": diagnosis,
@@ -273,18 +292,21 @@ func (a *App) SetPrice(id string, diagnosis, repair int) (store.Order, error) {
 }
 
 func (a *App) ConfirmInPerson(id string) (store.Order, error) {
+	defer logPanic("ConfirmInPerson")
 	var order store.Order
 	err := a.call(http.MethodPost, "/api/shop/orders/"+url.PathEscape(id)+"/confirm", map[string]any{}, &order)
 	return order, err
 }
 
 func (a *App) AssignOrder(id, userID string) (store.Order, error) {
+	defer logPanic("AssignOrder")
 	var order store.Order
 	err := a.call(http.MethodPost, "/api/shop/orders/"+url.PathEscape(id)+"/assign", map[string]string{"userId": userID}, &order)
 	return order, err
 }
 
 func (a *App) Messages(id string) ([]store.Message, error) {
+	defer logPanic("Messages")
 	var list []store.Message
 	err := a.call(http.MethodGet, "/api/shop/orders/"+url.PathEscape(id)+"/messages", nil, &list)
 	if list == nil {
@@ -294,12 +316,14 @@ func (a *App) Messages(id string) ([]store.Message, error) {
 }
 
 func (a *App) PostMessage(id, body string) (store.Message, error) {
+	defer logPanic("PostMessage")
 	var msg store.Message
 	err := a.call(http.MethodPost, "/api/shop/orders/"+url.PathEscape(id)+"/messages", map[string]string{"body": body}, &msg)
 	return msg, err
 }
 
 func (a *App) SupportChats() ([]store.SupportChat, error) {
+	defer logPanic("SupportChats")
 	var list []store.SupportChat
 	err := a.call(http.MethodGet, "/api/shop/support", nil, &list)
 	if list == nil {
@@ -309,6 +333,7 @@ func (a *App) SupportChats() ([]store.SupportChat, error) {
 }
 
 func (a *App) SupportMessages(id string) ([]store.SupportMessage, error) {
+	defer logPanic("SupportMessages")
 	var list []store.SupportMessage
 	err := a.call(http.MethodGet, "/api/shop/support/"+url.PathEscape(id)+"/messages", nil, &list)
 	if list == nil {
@@ -318,18 +343,21 @@ func (a *App) SupportMessages(id string) ([]store.SupportMessage, error) {
 }
 
 func (a *App) PostSupportMessage(id, body string) (store.SupportMessage, error) {
+	defer logPanic("PostSupportMessage")
 	var msg store.SupportMessage
 	err := a.call(http.MethodPost, "/api/shop/support/"+url.PathEscape(id)+"/messages", map[string]string{"body": body}, &msg)
 	return msg, err
 }
 
 func (a *App) Settings() (store.Settings, error) {
+	defer logPanic("Settings")
 	var st store.Settings
 	err := a.call(http.MethodGet, "/api/public/settings", nil, &st)
 	return st, err
 }
 
 func (a *App) SaveSettings(name, rawColor, address string) (store.Settings, error) {
+	defer logPanic("SaveSettings")
 	var st store.Settings
 	err := a.call(http.MethodPut, "/api/shop/settings", map[string]string{
 		"name": name, "color": rawColor, "address": address,
@@ -338,6 +366,7 @@ func (a *App) SaveSettings(name, rawColor, address string) (store.Settings, erro
 }
 
 func (a *App) Reviews() ([]store.Review, error) {
+	defer logPanic("Reviews")
 	var list []store.Review
 	err := a.call(http.MethodGet, "/api/shop/reviews", nil, &list)
 	if list == nil {
@@ -347,6 +376,7 @@ func (a *App) Reviews() ([]store.Review, error) {
 }
 
 func (a *App) AddReview(name, body string, stars int, orderID string) (store.Review, error) {
+	defer logPanic("AddReview")
 	var rev store.Review
 	err := a.call(http.MethodPost, "/api/shop/reviews", map[string]any{
 		"name": name, "body": body, "stars": stars, "orderId": orderID,
@@ -355,6 +385,7 @@ func (a *App) AddReview(name, body string, stars int, orderID string) (store.Rev
 }
 
 func (a *App) LinkReview(id, orderID string) (store.Review, error) {
+	defer logPanic("LinkReview")
 	var rev store.Review
 	err := a.call(http.MethodPost, "/api/shop/reviews/"+url.PathEscape(id)+"/order", map[string]string{
 		"orderId": orderID,
@@ -363,6 +394,7 @@ func (a *App) LinkReview(id, orderID string) (store.Review, error) {
 }
 
 func (a *App) MasterStats(from, to string) (map[string]any, error) {
+	defer logPanic("MasterStats")
 	q := url.Values{}
 	if from != "" {
 		q.Set("from", from)
@@ -383,10 +415,12 @@ func (a *App) MasterStats(from, to string) (map[string]any, error) {
 }
 
 func (a *App) PublishReview(id string, published bool) error {
+	defer logPanic("PublishReview")
 	return a.call(http.MethodPost, "/api/shop/reviews/"+url.PathEscape(id)+"/publish", map[string]bool{"published": published}, nil)
 }
 
 func (a *App) Images() ([]store.SiteImage, error) {
+	defer logPanic("Images")
 	var list []store.SiteImage
 	err := a.call(http.MethodGet, "/api/shop/images", nil, &list)
 	if list == nil {
@@ -396,6 +430,7 @@ func (a *App) Images() ([]store.SiteImage, error) {
 }
 
 func (a *App) Workers() ([]store.User, error) {
+	defer logPanic("Workers")
 	var list []store.User
 	err := a.call(http.MethodGet, "/api/admin/workers", nil, &list)
 	if list == nil {
@@ -405,6 +440,7 @@ func (a *App) Workers() ([]store.User, error) {
 }
 
 func (a *App) CreateWorker(login, name, password string) (store.User, error) {
+	defer logPanic("CreateWorker")
 	var user store.User
 	err := a.call(http.MethodPost, "/api/admin/workers", map[string]string{
 		"login": login, "name": name, "password": password,
@@ -413,6 +449,7 @@ func (a *App) CreateWorker(login, name, password string) (store.User, error) {
 }
 
 func (a *App) UpdateWorker(id, login, name string, blocked bool) (store.User, error) {
+	defer logPanic("UpdateWorker")
 	var user store.User
 	err := a.call(http.MethodPost, "/api/admin/workers/"+url.PathEscape(id), map[string]any{
 		"login": login, "name": name, "blocked": blocked,
@@ -421,54 +458,63 @@ func (a *App) UpdateWorker(id, login, name string, blocked bool) (store.User, er
 }
 
 func (a *App) ResetWorkerPassword(id, password string) error {
+	defer logPanic("ResetWorkerPassword")
 	return a.call(http.MethodPost, "/api/admin/workers/"+url.PathEscape(id)+"/password", map[string]string{"password": password}, nil)
 }
 
 func (a *App) DeleteWorker(id string) error {
+	defer logPanic("DeleteWorker")
 	return a.call(http.MethodDelete, "/api/admin/workers/"+url.PathEscape(id), nil, nil)
 }
 
 func (a *App) UploadOrderPhoto(id, filename, contentBase64 string) (store.Order, error) {
+	defer logPanic("UploadOrderPhoto")
 	raw, err := decodeBase64(contentBase64)
 	if err != nil {
 		return store.Order{}, err
 	}
-	if err := checkImage(filename, raw); err != nil {
+	prepared, ext, err := files.Prepare(filename, raw)
+	if err != nil {
 		return store.Order{}, err
 	}
-	return a.uploadOrderPhoto(id, filename, raw)
+	return a.uploadOrderPhoto(id, "photo"+ext, prepared)
 }
 
 func (a *App) UploadLogo(filename, contentBase64 string) (store.Settings, error) {
+	defer logPanic("UploadLogo")
 	raw, err := decodeBase64(contentBase64)
 	if err != nil {
 		return store.Settings{}, err
 	}
-	if err := checkImage(filename, raw); err != nil {
+	prepared, ext, err := files.Prepare(filename, raw)
+	if err != nil {
 		return store.Settings{}, err
 	}
 	var st store.Settings
-	err = a.upload("/api/shop/logo", filename, raw, &st)
+	err = a.upload("/api/shop/logo", "logo"+ext, prepared, &st)
 	return st, err
 }
 
 func (a *App) ResetLogo() (store.Settings, error) {
+	defer logPanic("ResetLogo")
 	var st store.Settings
 	err := a.call(http.MethodPost, "/api/shop/logo/reset", map[string]any{}, &st)
 	return st, err
 }
 
 func (a *App) UploadSiteImage(kind, label, filename, contentBase64 string) ([]store.SiteImage, error) {
+	defer logPanic("UploadSiteImage")
 	raw, err := decodeBase64(contentBase64)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkImage(filename, raw); err != nil {
+	prepared, ext, err := files.Prepare(filename, raw)
+	if err != nil {
 		return nil, err
 	}
 	path := "/api/shop/images?kind=" + url.QueryEscape(kind) + "&label=" + url.QueryEscape(label)
 	var list []store.SiteImage
-	err = a.upload(path, filename, raw, &list)
+	err = a.upload(path, "image"+ext, prepared, &list)
 	if list == nil {
 		list = []store.SiteImage{}
 	}
@@ -476,6 +522,7 @@ func (a *App) UploadSiteImage(kind, label, filename, contentBase64 string) ([]st
 }
 
 func (a *App) DeleteImage(id string) error {
+	defer logPanic("DeleteImage")
 	return a.call(http.MethodDelete, "/api/shop/images/"+url.PathEscape(id), nil, nil)
 }
 
@@ -584,22 +631,6 @@ func (a *App) finish(req *http.Request, out any) error {
 	return nil
 }
 
-func checkImage(filename string, content []byte) error {
-	ext := strings.ToLower(filepath.Ext(filename))
-	if ext == ".jpeg" {
-		ext = ".jpg"
-	}
-	switch ext {
-	case ".png", ".jpg", ".webp":
-	default:
-		return errors.New("нужна картинка png, jpg или webp до 2 МБ")
-	}
-	if len(content) == 0 || len(content) > 2<<20 || !files.LooksLikeImage(content, ext) {
-		return errors.New("нужна картинка png, jpg или webp до 2 МБ")
-	}
-	return nil
-}
-
 func decodeBase64(s string) ([]byte, error) {
 	s = strings.TrimSpace(s)
 	if i := strings.Index(s, ","); i >= 0 && strings.Contains(s[:i], "base64") {
@@ -607,7 +638,10 @@ func decodeBase64(s string) ([]byte, error) {
 	}
 	raw, err := base64.StdEncoding.DecodeString(s)
 	if err != nil {
-		return nil, errors.New("нужна картинка png, jpg или webp до 2 МБ")
+		return nil, errors.New("нужна картинка png, jpg или webp до 20 МБ")
+	}
+	if len(raw) > files.MaxInputBytes {
+		return nil, errors.New("картинка больше 20 МБ, выберите файл поменьше")
 	}
 	return raw, nil
 }

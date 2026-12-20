@@ -33,7 +33,7 @@ func TestDeleteImageRemovesFileAndMissingIs404(t *testing.T) {
 	h := (&Server{Store: st, DataDir: dir, AllowAdminSetup: true}).Handler()
 	cookie := asAdmin(t, st, h)
 
-	jpg := append([]byte{0xFF, 0xD8, 0xFF}, []byte("jpeg-body-for-delete")...)
+	jpg := testJPEG(t)
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	part, err := mw.CreateFormFile("file", "hall.jpg")

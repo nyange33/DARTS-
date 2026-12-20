@@ -8,10 +8,10 @@ cd desktop
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build \
   -tags production \
   -ldflags "-H windowsgui -s -w" \
-  -o installer/potok.exe .
+  -o installer/DARTS.exe .
 cd installer
 makensis -INPUTCHARSET UTF8 potok.nsi
-rm -f potok.exe
+rm -f DARTS.exe potok.exe
 mkdir -p dist
 cp DARTS-Setup.exe dist/
 cp Прочитай.txt dist/

@@ -37,6 +37,11 @@ func main() {
 		return
 	}
 	go func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				writeCrashLog("Serve", rec)
+			}
+		}()
 		if err := backend.Serve(ln, site); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			reportError(run.ListenErrorText(backend.Addr, err))
 		}

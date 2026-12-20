@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -131,7 +132,19 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /uploads", s.serveUpload)
 	mux.HandleFunc("GET /uploads/", s.serveUpload)
-	return guardWrites(s.requireDB(mux))
+	return guardWrites(s.recoverPanics(s.requireDB(mux)))
+}
+
+func (s *Server) recoverPanics(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("panic %s: %v", r.URL.Path, rec)
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "внутренняя ошибка сервера"})
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
@@ -717,9 +730,9 @@ func (s *Server) publishReview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) saveUpload(r *http.Request) (string, error) {
-	r.Body = http.MaxBytesReader(nil, r.Body, 2<<20+512)
-	if err := r.ParseMultipartForm(2 << 20); err != nil {
-		return "", errors.New("нужна картинка png, jpg или webp до 2 МБ")
+	r.Body = http.MaxBytesReader(nil, r.Body, files.MaxInputBytes+1024)
+	if err := r.ParseMultipartForm(files.MaxInputBytes); err != nil {
+		return "", errors.New("нужна картинка png, jpg или webp до 20 МБ")
 	}
 	file, hdr, err := r.FormFile("file")
 	if err != nil {
@@ -730,14 +743,14 @@ func (s *Server) saveUpload(r *http.Request) (string, error) {
 	switch ext {
 	case ".png", ".jpg", ".jpeg", ".webp":
 	default:
-		return "", errors.New("нужна картинка png, jpg или webp до 2 МБ")
+		return "", errors.New("нужна картинка png, jpg или webp до 20 МБ")
 	}
 	if ext == ".jpeg" {
 		ext = ".jpg"
 	}
 	buf, err := io.ReadAll(file)
 	if err != nil {
-		return "", errors.New("нужна картинка png, jpg или webp до 2 МБ")
+		return "", errors.New("нужна картинка png, jpg или webp до 20 МБ")
 	}
 	return files.Save(filepath.Join(s.DataDir, "uploads"), "upload"+ext, buf)
 }

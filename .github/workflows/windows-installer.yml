@@ -46,10 +46,10 @@ jobs:
         shell: bash
         working-directory: desktop
         run: |
-          cp build/bin/potok.exe installer/potok.exe
+          cp build/bin/DARTS.exe installer/DARTS.exe
           cd installer
           makensis -INPUTCHARSET UTF8 potok.nsi
-          rm -f potok.exe
+          rm -f DARTS.exe potok.exe
 
       - name: Pack zip
         shell: pwsh

@@ -44,3 +44,5 @@ export function ConnectionStatus() { return window['go']['main']['App']['Connect
 export function RetryConnection() { return window['go']['main']['App']['RetryConnection'](); }
 export function ConnectionSettings() { return window['go']['main']['App']['ConnectionSettings'](); }
 export function SaveConnectionSettings(host, port, user, password, name, serverUrl) { return window['go']['main']['App']['SaveConnectionSettings'](host, port, user, password, name, serverUrl); }
+export function PickAndUploadLogo() { return window['go']['main']['App']['PickAndUploadLogo'](); }
+export function CreateDatabase() { return window['go']['main']['App']['CreateDatabase'](); }

@@ -56,7 +56,25 @@ func Load() Config {
 	if strings.TrimSpace(cfg.ServerURL) == "" {
 		cfg.ServerURL = "http://127.0.0.1:8741"
 	}
+	cfg.DataDir = absDataDir(cfg.DataDir)
 	return cfg
+}
+
+func absDataDir(dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		dir = "data"
+	}
+	if filepath.IsAbs(dir) {
+		return dir
+	}
+	if exe, err := os.Executable(); err == nil {
+		return filepath.Join(filepath.Dir(exe), dir)
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		return abs
+	}
+	return dir
 }
 
 func urlFor(cfg Config) string {
@@ -70,12 +88,23 @@ func urlFor(cfg Config) string {
 	return u.String()
 }
 
-// sslMode: локальная база обычно без TLS. На сервере сначала пробуем TLS.
+// sslMode: локальная база без TLS. На сервере сначала пробуем TLS.
 func sslMode(cfg Config) string {
+	if LocalDBHost(cfg.Host) {
+		return "disable"
+	}
 	if cfg.Production() {
 		return "prefer"
 	}
 	return "disable"
+}
+
+// DatabaseURLFor собирает адрес Postgres для конкретного хоста.
+func DatabaseURLFor(cfg Config, host string) string {
+	next := cfg
+	next.Host = host
+	next.DatabaseURL = ""
+	return urlFor(next)
 }
 
 func find() string {
@@ -155,14 +184,7 @@ func LocalServerURL(raw string) bool {
 
 // BannerReason — короткая причина для красной полосы. Пароля в тексте нет.
 func BannerReason(err error, cfg Config) string {
-	if err == nil {
-		return ""
-	}
-	msg := strings.TrimSpace(err.Error())
-	if msg != "" && !looksLikeDriver(msg) {
-		return redactSecrets(msg, cfg)
-	}
-	return fmt.Sprintf("нет связи с %s, порт %s", cfg.Host, cfg.Port)
+	return ClassifyDBError(err, cfg).Reason
 }
 
 func looksLikeDriver(msg string) bool {

@@ -15,7 +15,7 @@ ShowInstDetails show
 !define MUI_WELCOMEPAGE_TEXT "Окно мастера сервисного центра.$\r$\n$\r$\nУстановщик положит программу в вашу папку и создаст ярлык на рабочем столе. Права администратора не нужны.$\r$\n$\r$\nДальше укажите название мастерской и подключение к базе. Если базы ещё нет, можно оставить значения по умолчанию и поправить их потом в окне DARTS."
 !define MUI_FINISHPAGE_TITLE "DARTS установлен"
 !define MUI_FINISHPAGE_TEXT "Ярлык DARTS лежит на рабочем столе.$\r$\n$\r$\nСайт клиента это же окно открывает на http://127.0.0.1:8741"
-!define MUI_FINISHPAGE_RUN "$INSTDIR\potok.exe"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\DARTS.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Открыть DARTS"
 
 Var CompanyName
@@ -167,16 +167,18 @@ FunctionEnd
 
 Section "DARTS"
   SetOutPath "$INSTDIR"
-  File "potok.exe"
+  File "DARTS.exe"
+  Delete "$INSTDIR\potok.exe"
   Call WriteConfig
-  CreateShortcut "$DESKTOP\DARTS.lnk" "$INSTDIR\potok.exe"
+  CreateShortcut "$DESKTOP\DARTS.lnk" "$INSTDIR\DARTS.exe"
   CreateDirectory "$SMPROGRAMS\DARTS"
-  CreateShortcut "$SMPROGRAMS\DARTS\DARTS.lnk" "$INSTDIR\potok.exe"
+  CreateShortcut "$SMPROGRAMS\DARTS\DARTS.lnk" "$INSTDIR\DARTS.exe"
   CreateShortcut "$SMPROGRAMS\DARTS\Удалить.lnk" "$INSTDIR\Uninstall.exe"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 SectionEnd
 
 Section "Uninstall"
+  Delete "$INSTDIR\DARTS.exe"
   Delete "$INSTDIR\potok.exe"
   Delete "$INSTDIR\config.env"
   Delete "$INSTDIR\Uninstall.exe"

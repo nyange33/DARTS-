@@ -171,7 +171,7 @@ func TestPhotoLimitDoesNotLeaveFile(t *testing.T) {
 		}
 	}
 	before := countFiles(t, up)
-	jpg := append([]byte{0xFF, 0xD8, 0xFF}, []byte("jpeg-ninth")...)
+	jpg := testJPEG(t)
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	part, err := mw.CreateFormFile("file", "ninth.jpg")
