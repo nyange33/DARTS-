@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"io/fs"
 	"log"
 	"net"
@@ -86,10 +87,37 @@ func loadShopKey(ctx context.Context, st *store.Store, dataDir string) (string, 
 	return key, nil
 }
 
-func (a *App) Listen(site fs.FS) error {
+// Bind занимает адрес сайта до открытия окна мастера.
+// Ошибка здесь значит, что окно без сайта запускать не нужно.
+func (a *App) Bind() (net.Listener, error) {
+	ln, err := net.Listen("tcp", a.Addr)
+	if err != nil {
+		return nil, fmt.Errorf("не удалось открыть сайт на %s: %w", a.Addr, err)
+	}
+	return ln, nil
+}
+
+func (a *App) Serve(ln net.Listener, site fs.FS) error {
 	api := (&httpapi.Server{Store: a.Store, ShopKey: a.ShopKey, DataDir: a.DataDir, TrustedProxies: a.TrustedProxies}).Handler()
 	log.Printf("DARTS слушает http://%s", a.Addr)
-	return http.ListenAndServe(a.Addr, withSite(api, site))
+	return http.Serve(ln, withSite(api, site))
+}
+
+func (a *App) Listen(site fs.FS) error {
+	ln, err := a.Bind()
+	if err != nil {
+		return err
+	}
+	return a.Serve(ln, site)
+}
+
+// ListenErrorText — текст окна, если сайт не открылся. Пароль базы сюда не входит.
+func ListenErrorText(addr string, err error) string {
+	detail := ""
+	if err != nil {
+		detail = err.Error()
+	}
+	return fmt.Sprintf("Сайт не открылся на %s.\n\n%s\n\nОкно мастера без сайта не запускается: клиенты не увидят заказ, а фото не откроются.", addr, detail)
 }
 
 func withSite(api http.Handler, site fs.FS) http.Handler {

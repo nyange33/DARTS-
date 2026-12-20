@@ -1,5 +1,5 @@
 export function AssetBase() { return window['go']['main']['App']['AssetBase'](); }
-export function ListOrders(query) { return window['go']['main']['App']['ListOrders'](query); }
+export function ListOrders(query, status, limit, offset) { return window['go']['main']['App']['ListOrders'](query, status, limit, offset); }
 export function CreateOrder(input, filename, contentBase64) { return window['go']['main']['App']['CreateOrder'](input, filename, contentBase64); }
 export function GetOrder(id) { return window['go']['main']['App']['GetOrder'](id); }
 export function SetStatus(id, status) { return window['go']['main']['App']['SetStatus'](id, status); }

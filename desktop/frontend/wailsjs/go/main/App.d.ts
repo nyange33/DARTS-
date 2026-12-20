@@ -1,5 +1,5 @@
 export function AssetBase(): Promise<string>;
-export function ListOrders(query: string): Promise<any>;
+export function ListOrders(query: string, status: string, limit: number, offset: number): Promise<any>;
 export function CreateOrder(input: any, filename: string, contentBase64: string): Promise<any>;
 export function GetOrder(id: string): Promise<any>;
 export function SetStatus(id: string, status: string): Promise<any>;

@@ -2,8 +2,10 @@ package main
 
 import (
 	"embed"
+	"errors"
 	"io/fs"
 	"log"
+	"net/http"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -28,9 +30,14 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	ln, err := backend.Bind()
+	if err != nil {
+		reportError(run.ListenErrorText(backend.Addr, err))
+		return
+	}
 	go func() {
-		if err := backend.Listen(site); err != nil {
-			log.Println(err)
+		if err := backend.Serve(ln, site); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			reportError(run.ListenErrorText(backend.Addr, err))
 		}
 	}()
 
