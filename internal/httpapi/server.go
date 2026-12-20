@@ -143,7 +143,7 @@ func (s *Server) publicSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) publicReviews(w http.ResponseWriter, r *http.Request) {
-	list, err := s.Store.Reviews(r.Context(), true)
+	list, err := s.Store.PublicReviews(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -540,6 +540,9 @@ func (s *Server) uploadPhoto(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.Store.AddPhoto(r.Context(), r.PathValue("id"), name); err != nil {
+		if base := filepath.Base(name); base != "" && base != "." && base != string(filepath.Separator) {
+			_ = os.Remove(filepath.Join(s.DataDir, "uploads", base))
+		}
 		writeErr(w, err)
 		return
 	}

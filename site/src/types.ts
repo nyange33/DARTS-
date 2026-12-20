@@ -1,5 +1,5 @@
 export type Settings = { name: string; color: string; address: string; logoUrl?: string };
-export type Review = { id: string; name: string; body: string; stars: number };
+export type Review = { id: string; name: string; body: string; stars: number; createdAt?: string; masterName?: string };
 export type PublicMaster = { id: string; name: string; rating: number; reviews: number };
 export type SiteImage = { id: string; kind: string; label: string; url: string };
 export type NavItem = { label: string; href: string };

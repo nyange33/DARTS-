@@ -180,7 +180,7 @@ export default function App() {
   const [toast, setToast] = useState("");
   const listReq = useRef({ q: "", status: "", assignee: "", sort: "", dir: "", limit: PAGE, offset: 0 });
   const listGen = useRef(0);
-  const unreadSeen = useRef(0);
+  const unreadSeen = useRef<number | null>(null);
 
   useEffect(() => {
     document.documentElement.style.setProperty("--accent", settings.color || "#2F6FED");
@@ -243,7 +243,7 @@ export default function App() {
       void api.ListChats("", session.role === "admin" ? "" : session.id, 50, 0).then((res) => {
         const total = ((res.orders || []) as Order[]).reduce((sum, o) => sum + (o.unread || 0), 0);
         setUnreadTotal(total);
-        if (total > unreadSeen.current) {
+        if (unreadSeen.current !== null && total > unreadSeen.current) {
           const added = total - unreadSeen.current;
           setToast(added === 1 ? "Новое сообщение от клиента" : `Новых сообщений: ${added}`);
           if (typeof Notification !== "undefined" && Notification.permission === "granted") {
@@ -1239,7 +1239,7 @@ function SupportDesk(props: { onError: (s: string) => void }) {
   async function load() {
     const list = ((await api.SupportChats()) || []) as SupportChat[];
     setChats(list);
-    if (!id && list[0]) setId(list[0].id);
+    setId((cur) => cur || list[0]?.id || "");
   }
 
   useEffect(() => {
@@ -1250,7 +1250,11 @@ function SupportDesk(props: { onError: (s: string) => void }) {
 
   useEffect(() => {
     if (!id) return;
-    api.SupportMessages(id).then((list) => setMessages(list || [])).catch((e) => props.onError(textOf(e)));
+    let stop = false;
+    const pull = () => api.SupportMessages(id).then((list) => { if (!stop) setMessages(list || []); }).catch((e) => { if (!stop) props.onError(textOf(e)); });
+    pull();
+    const timer = window.setInterval(() => { pull(); }, CHAT_POLL_MS);
+    return () => { stop = true; window.clearInterval(timer); };
   }, [id]);
 
   return (

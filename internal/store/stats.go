@@ -127,7 +127,7 @@ func (s *Store) PublicMasters(ctx context.Context) ([]PublicMaster, error) {
 	rows, err := s.pool.Query(ctx, `
 SELECT
   u.id::text,
-  CASE WHEN u.name <> '' THEN u.name ELSE u.login END,
+  CASE WHEN u.name <> '' THEN u.name ELSE 'Мастер' END,
   COALESCE(AVG(r.stars), 0)::float8,
   COUNT(*)::int
 FROM reviews r
@@ -137,7 +137,7 @@ WHERE r.published
   AND u.role = 'worker'
   AND u.blocked = false
 GROUP BY u.id, u.name, u.login
-ORDER BY AVG(r.stars) DESC, COUNT(*) DESC, lower(CASE WHEN u.name <> '' THEN u.name ELSE u.login END), u.id`)
+ORDER BY AVG(r.stars) DESC, COUNT(*) DESC, lower(CASE WHEN u.name <> '' THEN u.name ELSE 'Мастер' END), u.id`)
 	if err != nil {
 		return nil, err
 	}

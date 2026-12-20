@@ -98,6 +98,7 @@ export default function App() {
                   {reviews.map((r) => (
                     <article className="service" key={r.id}>
                       <strong>{r.name}</strong> <span className="stars">{"★".repeat(r.stars)}</span>
+                      {r.masterName && <p className="muted">Мастер: {r.masterName}</p>}
                       <p>{r.body}</p>
                     </article>
                   ))}

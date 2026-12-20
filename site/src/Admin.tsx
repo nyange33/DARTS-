@@ -323,7 +323,7 @@ export function StaffInbox(props: { staff: Staff; embedded?: boolean }) {
   async function load() {
     const list = await send("/api/shop/support");
     setChats(list || []);
-    if (!id && list[0]) setId(list[0].id);
+    setId((cur) => cur || list[0]?.id || "");
   }
 
   useEffect(() => {
@@ -334,7 +334,11 @@ export function StaffInbox(props: { staff: Staff; embedded?: boolean }) {
 
   useEffect(() => {
     if (!id) return;
-    send("/api/shop/support/" + id + "/messages").then(setMessages).catch((e) => setError(e.message));
+    let stop = false;
+    const pull = () => send("/api/shop/support/" + id + "/messages").then((list) => { if (!stop) setMessages(list); }).catch((e) => { if (!stop) setError(e.message); });
+    pull();
+    const timer = window.setInterval(pull, 5000);
+    return () => { stop = true; window.clearInterval(timer); };
   }, [id]);
 
   return (

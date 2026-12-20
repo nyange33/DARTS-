@@ -47,8 +47,12 @@ func TestPageCRUDAndPublish(t *testing.T) {
 		t.Fatalf("save: %d %s", saved.Code, saved.Body.String())
 	}
 	publicBefore := do(h, http.MethodGet, "/api/public/pages/sandbox", "", nil)
-	if publicBefore.Code != http.StatusOK || strings.Contains(publicBefore.Body.String(), "Черновик") {
+	if publicBefore.Code != http.StatusNotFound || strings.Contains(publicBefore.Body.String(), "Черновик") {
 		t.Fatalf("draft leaked to the public page: %d %s", publicBefore.Code, publicBefore.Body.String())
+	}
+	listedBefore := do(h, http.MethodGet, "/api/public/pages", "", nil)
+	if listedBefore.Code != http.StatusOK || strings.Contains(listedBefore.Body.String(), `"slug":"sandbox"`) {
+		t.Fatalf("draft listed publicly: %d %s", listedBefore.Code, listedBefore.Body.String())
 	}
 
 	published := do(h, http.MethodPost, "/api/admin/pages/sandbox/publish", `{}`, admin)

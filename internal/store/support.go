@@ -143,7 +143,7 @@ LEFT JOIN orders o ON o.id = c.order_id
 LEFT JOIN users u ON u.id = COALESCE(c.assigned_to, o.assigned_to)`
 	args := []any{}
 	if role != "admin" {
-		q += ` WHERE c.assigned_to = $1 OR o.assigned_to = $1`
+		q += ` WHERE COALESCE(c.assigned_to, o.assigned_to) = $1`
 		args = append(args, staffID)
 	}
 	q += ` ORDER BY c.updated_at DESC`
@@ -190,7 +190,7 @@ func (s *Store) SupportVisible(ctx context.Context, chatID, staffID, role string
 	if chat.AssignedTo == staffID {
 		return chat, nil
 	}
-	if chat.OrderID != "" {
+	if chat.AssignedTo == "" && chat.OrderID != "" {
 		o, err := s.OrderByID(ctx, chat.OrderID, true)
 		if err != nil {
 			return SupportChat{}, err
