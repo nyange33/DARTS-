@@ -30,3 +30,6 @@ export function CreateWorker(login: string, name: string, password: string): Pro
 export function UpdateWorker(id: string, login: string, name: string, blocked: boolean): Promise<any>;
 export function ResetWorkerPassword(id: string, password: string): Promise<void>;
 export function DeleteWorker(id: string): Promise<void>;
+export function SupportChats(): Promise<any>;
+export function SupportMessages(id: string): Promise<any>;
+export function PostSupportMessage(id: string, body: string): Promise<any>;

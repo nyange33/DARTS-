@@ -265,7 +265,10 @@ export default function App() {
         />
       )}
       {tab === "new" && <Create admin={isAdmin} workers={workers} selfId={session.id} onBack={() => go("orders")} onCreated={(order) => { setSelected(order); setTab("orders"); const c = listReq.current; void load(c.q, c.status, c.assignee, c.limit, c.offset); }} onError={setError} />}
-      {tab === "chat" && <ChatDesk selectedId={chatId} onSelect={setChatId} onError={setError} />}
+      {tab === "chat" && <>
+        <ChatDesk selectedId={chatId} onSelect={setChatId} onError={setError} />
+        <SupportDesk onError={setError} />
+      </>}
       {tab === "settings" && isAdmin && <SettingsScreen settings={settings} base={base} workers={workers} onWorkers={setWorkers} onSaved={setSettings} onError={setError} onLogout={async () => { await api.AdminLogout(); setSession({ ...session, loggedIn: false, role: "", login: "", name: "", id: "" }); }} />}
     </Shell>
   );
@@ -950,6 +953,75 @@ function ChatDesk(props: { selectedId: string; onSelect: (id: string) => void; o
   );
 }
 
+type SupportChat = { id: string; visitorName: string; orderNumber?: string; lastBody?: string };
+type SupportMessage = { id: string; author: string; authorName?: string; body: string };
+
+function SupportDesk(props: { onError: (s: string) => void }) {
+  const [chats, setChats] = useState<SupportChat[]>([]);
+  const [id, setId] = useState("");
+  const [messages, setMessages] = useState<SupportMessage[]>([]);
+  const [text, setText] = useState("");
+
+  async function load() {
+    const list = ((await api.SupportChats()) || []) as SupportChat[];
+    setChats(list);
+    if (!id && list[0]) setId(list[0].id);
+  }
+
+  useEffect(() => {
+    load().catch((e) => props.onError(textOf(e)));
+    const timer = window.setInterval(() => { load().catch(() => {}); }, CHAT_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!id) return;
+    api.SupportMessages(id).then((list) => setMessages(list || [])).catch((e) => props.onError(textOf(e)));
+  }, [id]);
+
+  return (
+    <section className="card" style={{ marginTop: 16 }}>
+      <div className="card-title"><h2>Чаты с сайта</h2></div>
+      <p className="lead">Сообщения с сайта без заказа и чаты поддержки. Работник видит только свои.</p>
+      <div className="chat-desk">
+        <div className="dialog-list">
+          {chats.length === 0 && <p className="empty">Пока нет чатов с сайта</p>}
+          {chats.map((c) => (
+            <button key={c.id} className={c.id === id ? "dialog on" : "dialog"} onClick={() => setId(c.id)}>
+              <strong>{c.visitorName}</strong>
+              <small>{c.orderNumber ? `#${c.orderNumber}` : "без заказа"} · {c.lastBody || "нет сообщений"}</small>
+            </button>
+          ))}
+        </div>
+        <div>
+          <div className="bubbles">
+            {messages.map((m) => (
+              <div key={m.id} className={`bubble ${m.author}`}>
+                {m.body}
+                <small>{m.authorName || (m.author === "client" ? "Клиент" : "Мастер")}</small>
+              </div>
+            ))}
+          </div>
+          <form className="composer" onSubmit={async (e) => {
+            e.preventDefault();
+            if (!id || !text.trim()) return;
+            try {
+              await api.PostSupportMessage(id, text);
+              setText("");
+              setMessages((await api.SupportMessages(id)) || []);
+            } catch (err) {
+              props.onError(textOf(err));
+            }
+          }}>
+            <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Ответ в чат сайта" />
+            <button className="btn">Отправить</button>
+          </form>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function SettingsScreen(props: { settings: Settings; base: string; workers: Worker[]; onWorkers: (list: Worker[]) => void; onSaved: (s: Settings) => void; onError: (s: string) => void; onLogout: () => Promise<void> }) {
   const [serverURL, setServerURL] = useState("");
   useEffect(() => {
@@ -1019,6 +1091,8 @@ function SettingsPanel(props: { settings: Settings; base: string; serverURL: str
           <section className="card">
             <h2>Как будет на сайте</h2>
             <div className="preview-site" style={{ background: color }}>Кнопка «Подтвердить цену»</div>
+            <p className="lead">Страницы, меню и подвал меняются в редакторе сайта.</p>
+            <a className="btn" href={(props.serverURL || "http://127.0.0.1:8741") + "/admin"} target="_blank" rel="noreferrer">Открыть редактор сайта</a>
           </section>
         </form>
       )}

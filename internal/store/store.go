@@ -145,7 +145,7 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 ALTER TABLE settings ADD COLUMN IF NOT EXISTS shop_key text NOT NULL DEFAULT '';
 ALTER TABLE settings ADD COLUMN IF NOT EXISTS session_secret text NOT NULL DEFAULT '';
-INSERT INTO settings (id, name, color, address) VALUES (1, 'DARTS', '#2F6FED', '')
+INSERT INTO settings (id, name, color, address) VALUES (1, 'DARTS', '#0F766E', '')
 ON CONFLICT (id) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -228,6 +228,44 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions (user_id);
 CREATE INDEX IF NOT EXISTS sessions_expires_idx ON sessions (expires_at);
 
+CREATE TABLE IF NOT EXISTS site_pages (
+    slug text PRIMARY KEY,
+    title text NOT NULL,
+    draft jsonb NOT NULL,
+    published jsonb NOT NULL,
+    published_at timestamptz,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS site_chrome (
+    id int PRIMARY KEY CHECK (id = 1),
+    draft jsonb NOT NULL,
+    published jsonb NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS support_chats (
+    id uuid PRIMARY KEY,
+    token_hash text NOT NULL UNIQUE,
+    visitor_name text NOT NULL DEFAULT '',
+    order_id uuid REFERENCES orders (id) ON DELETE SET NULL,
+    assigned_to uuid REFERENCES users (id) ON DELETE SET NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS support_chats_order_idx ON support_chats (order_id);
+CREATE INDEX IF NOT EXISTS support_chats_assigned_idx ON support_chats (assigned_to);
+
+CREATE TABLE IF NOT EXISTS support_messages (
+    id uuid PRIMARY KEY,
+    chat_id uuid NOT NULL REFERENCES support_chats (id) ON DELETE CASCADE,
+    author text NOT NULL,
+    author_name text NOT NULL DEFAULT '',
+    body text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS support_messages_chat_idx ON support_messages (chat_id);
+
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'orders_assigned_fk') THEN
@@ -244,6 +282,9 @@ END $$;
 		return err
 	}
 	if err := s.keepNewestCover(ctx); err != nil {
+		return err
+	}
+	if err := s.seedSite(ctx); err != nil {
 		return err
 	}
 	return s.AssignOrphanOrders(ctx)

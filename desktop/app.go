@@ -237,6 +237,30 @@ func (a *App) PostMessage(id, body string) (store.Message, error) {
 	return msg, err
 }
 
+func (a *App) SupportChats() ([]store.SupportChat, error) {
+	var list []store.SupportChat
+	err := a.call(http.MethodGet, "/api/shop/support", nil, &list)
+	if list == nil {
+		list = []store.SupportChat{}
+	}
+	return list, err
+}
+
+func (a *App) SupportMessages(id string) ([]store.SupportMessage, error) {
+	var list []store.SupportMessage
+	err := a.call(http.MethodGet, "/api/shop/support/"+url.PathEscape(id)+"/messages", nil, &list)
+	if list == nil {
+		list = []store.SupportMessage{}
+	}
+	return list, err
+}
+
+func (a *App) PostSupportMessage(id, body string) (store.SupportMessage, error) {
+	var msg store.SupportMessage
+	err := a.call(http.MethodPost, "/api/shop/support/"+url.PathEscape(id)+"/messages", map[string]string{"body": body}, &msg)
+	return msg, err
+}
+
 func (a *App) Settings() (store.Settings, error) {
 	var st store.Settings
 	err := a.call(http.MethodGet, "/api/public/settings", nil, &st)
