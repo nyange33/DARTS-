@@ -846,7 +846,66 @@ function ChatDesk(props: { selectedId: string; onSelect: (id: string) => void; o
   );
 }
 
+type AdminState = { needsSetup: boolean; loggedIn: boolean };
+
 function SettingsScreen(props: { settings: Settings; base: string; onSaved: (s: Settings) => void; onError: (s: string) => void }) {
+  const [auth, setAuth] = useState<AdminState | null>(null);
+  const [serverURL, setServerURL] = useState("");
+  const [password, setPassword] = useState("");
+  const [again, setAgain] = useState("");
+  const [localError, setLocalError] = useState("");
+
+  useEffect(() => {
+    Promise.all([api.AdminStatus(), api.ServerURL()])
+      .then(([st, url]) => { setAuth(st); setServerURL(url); })
+      .catch((e) => props.onError(textOf(e)));
+  }, []);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setLocalError("");
+    try {
+      if (auth?.needsSetup) {
+        if (password !== again) {
+          setLocalError("пароли не совпадают");
+          return;
+        }
+        await api.AdminSetup(password);
+      } else {
+        await api.AdminLogin(password);
+      }
+      setPassword("");
+      setAgain("");
+      setAuth(await api.AdminStatus());
+    } catch (err) {
+      setLocalError(textOf(err));
+    }
+  }
+
+  if (!auth) return <p className="lead">Загрузка…</p>;
+  if (auth.needsSetup || !auth.loggedIn) {
+    return (
+      <>
+        <div className="page-head">
+          <div>
+            <h1>{auth.needsSetup ? "Пароль администратора" : "Вход администратора"}</h1>
+            <p className="lead">{auth.needsSetup ? "Пароля ещё нет. Задайте его, чтобы открыть настройки." : "Настройки мастерской закрыты паролем."}</p>
+            {serverURL && <p className="lead">Сервер: {serverURL}</p>}
+          </div>
+        </div>
+        <form className="card stack" onSubmit={submit} style={{ maxWidth: 420 }}>
+          <label className="field">Пароль<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={auth.needsSetup ? "new-password" : "current-password"} required /></label>
+          {auth.needsSetup && <label className="field">Ещё раз<input type="password" value={again} onChange={(e) => setAgain(e.target.value)} autoComplete="new-password" required /></label>}
+          {localError && <p className="error">{localError}</p>}
+          <button className="btn">{auth.needsSetup ? "Сохранить пароль" : "Войти"}</button>
+        </form>
+      </>
+    );
+  }
+  return <SettingsPanel {...props} serverURL={serverURL} onLogout={async () => { await api.AdminLogout(); setAuth({ needsSetup: false, loggedIn: false }); }} />;
+}
+
+function SettingsPanel(props: { settings: Settings; base: string; serverURL: string; onSaved: (s: Settings) => void; onError: (s: string) => void; onLogout: () => Promise<void> }) {
   const [part, setPart] = useState<"look" | "images" | "reviews" | "address">("look");
   const [name, setName] = useState(props.settings.name);
   const [color, setColor] = useState(props.settings.color);
@@ -868,7 +927,9 @@ function SettingsScreen(props: { settings: Settings; base: string; onSaved: (s: 
         <div>
           <h1>{part === "look" ? "Оформление" : part === "images" ? "Картинки" : part === "reviews" ? "Отзывы" : "Адрес"}</h1>
           <p className="lead">Название, цвет и знак видны и в окне мастера, и на сайте клиента.</p>
+          {props.serverURL && <p className="lead">Сервер: {props.serverURL}</p>}
         </div>
+        <button className="btn ghost" type="button" onClick={() => { void props.onLogout().catch((e) => props.onError(textOf(e))); }}>Выйти</button>
       </div>
       <div className="tabs subtabs">
         {([["look", "Оформление"], ["images", "Картинки"], ["reviews", "Отзывы"], ["address", "Адрес"]] as const).map(([id, label]) => (

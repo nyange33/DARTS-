@@ -1,6 +1,8 @@
 node_modules/
 data/
 .env
+deploy/.env
+deploy/backups/
 config.env
 desktop/build/
 *.exe

@@ -21,12 +21,14 @@ import (
 )
 
 type Server struct {
-	Store          *Store
-	ShopKey        string
-	DataDir        string
-	TrustedProxies []*net.IPNet
-	keyMu          sync.Mutex
-	macSecret      []byte
+	Store           *Store
+	ShopKey         string
+	DataDir         string
+	TrustedProxies  []*net.IPNet
+	AllowAdminSetup bool
+	Production      bool
+	keyMu           sync.Mutex
+	macSecret       []byte
 }
 
 type Store = store.Store
@@ -58,16 +60,20 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/shop/orders/{id}/messages", s.shop(s.staffMessages))
 	mux.HandleFunc("POST /api/shop/orders/{id}/messages", s.shop(s.staffPostMessage))
 	mux.HandleFunc("POST /api/shop/orders/{id}/photo", s.shop(s.uploadPhoto))
-	mux.HandleFunc("GET /api/shop/settings", s.shop(s.getSettings))
-	mux.HandleFunc("PUT /api/shop/settings", s.shop(s.putSettings))
-	mux.HandleFunc("POST /api/shop/logo", s.shop(s.uploadLogo))
-	mux.HandleFunc("POST /api/shop/logo/reset", s.shop(s.resetLogo))
-	mux.HandleFunc("GET /api/shop/reviews", s.shop(s.shopReviews))
-	mux.HandleFunc("POST /api/shop/reviews", s.shop(s.createReview))
-	mux.HandleFunc("POST /api/shop/reviews/{id}/publish", s.shop(s.publishReview))
-	mux.HandleFunc("GET /api/shop/images", s.shop(s.shopImages))
-	mux.HandleFunc("POST /api/shop/images", s.shop(s.uploadSiteImage))
-	mux.HandleFunc("DELETE /api/shop/images/{id}", s.shop(s.deleteImage))
+	mux.HandleFunc("GET /api/admin/status", s.adminStatus)
+	mux.HandleFunc("POST /api/admin/setup", s.adminSetup)
+	mux.HandleFunc("POST /api/admin/login", s.adminLogin)
+	mux.HandleFunc("POST /api/admin/logout", s.adminLogout)
+	mux.HandleFunc("GET /api/shop/settings", s.admin(s.getSettings))
+	mux.HandleFunc("PUT /api/shop/settings", s.admin(s.putSettings))
+	mux.HandleFunc("POST /api/shop/logo", s.admin(s.uploadLogo))
+	mux.HandleFunc("POST /api/shop/logo/reset", s.admin(s.resetLogo))
+	mux.HandleFunc("GET /api/shop/reviews", s.admin(s.shopReviews))
+	mux.HandleFunc("POST /api/shop/reviews", s.admin(s.createReview))
+	mux.HandleFunc("POST /api/shop/reviews/{id}/publish", s.admin(s.publishReview))
+	mux.HandleFunc("GET /api/shop/images", s.admin(s.shopImages))
+	mux.HandleFunc("POST /api/shop/images", s.admin(s.uploadSiteImage))
+	mux.HandleFunc("DELETE /api/shop/images/{id}", s.admin(s.deleteImage))
 
 	mux.HandleFunc("GET /uploads", s.serveUpload)
 	mux.HandleFunc("GET /uploads/", s.serveUpload)

@@ -1,0 +1,51 @@
+name: darts-local
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-darts}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-123}
+      POSTGRES_DB: ${POSTGRES_DB:-darts}
+    volumes:
+      - pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  server:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DARTS_ENV: local
+      POSTGRES_USER: ${POSTGRES_USER:-darts}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-123}
+      POSTGRES_DB: ${POSTGRES_DB:-darts}
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      ADDR: 0.0.0.0:8741
+      DATA_DIR: /data
+      DARTS_ADMIN_PASSWORD: ${DARTS_ADMIN_PASSWORD:-}
+      SERVER_URL: http://127.0.0.1:8741
+    ports:
+      - "127.0.0.1:8741:8741"
+    volumes:
+      - uploads:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8741/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 15s
+
+volumes:
+  pg:
+  uploads:

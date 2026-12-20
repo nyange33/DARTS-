@@ -1,0 +1,73 @@
+name: darts
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-darts}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?задайте POSTGRES_PASSWORD в deploy/.env}
+      POSTGRES_DB: ${POSTGRES_DB:-darts}
+    volumes:
+      - pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DARTS_ENV: production
+      POSTGRES_USER: ${POSTGRES_USER:-darts}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?задайте POSTGRES_PASSWORD в deploy/.env}
+      POSTGRES_DB: ${POSTGRES_DB:-darts}
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      ADDR: 0.0.0.0:8741
+      DATA_DIR: /data
+      DARTS_ADMIN_PASSWORD: ${DARTS_ADMIN_PASSWORD:?задайте DARTS_ADMIN_PASSWORD в deploy/.env}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-172.16.0.0/12}
+    # Только эта машина. Снаружи сайт открывает Caddy (профиль proxy).
+    # Прямой порт на всех интерфейсах обходил бы HTTPS и давал подделать X-Forwarded-For:
+    # мост Docker входит в TRUSTED_PROXIES.
+    ports:
+      - "127.0.0.1:8741:8741"
+    volumes:
+      - uploads:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8741/api/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+
+  caddy:
+    profiles: ["proxy"]
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    environment:
+      DARTS_DOMAIN: ${DARTS_DOMAIN:-example.com}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  pg:
+  uploads:
+  caddy-data:
+  caddy-config:

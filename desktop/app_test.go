@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -24,6 +26,8 @@ func TestBadPhotoDoesNotCreateOrder(t *testing.T) {
 	t.Setenv("DARTS_CONFIG", filepath.Join(t.TempDir(), "missing.env"))
 	t.Setenv("DATA_DIR", t.TempDir())
 	t.Setenv("SHOP_KEY", "test-shop-key")
+	t.Setenv("DARTS_ADMIN_PASSWORD", "")
+	t.Setenv("SERVER_URL", "")
 	backend, err := run.Open()
 	if err != nil {
 		if store.IsUnavailable(err) {
@@ -54,5 +58,120 @@ func TestBadPhotoDoesNotCreateOrder(t *testing.T) {
 	}
 	if strings.Contains(url, "/darts?") || strings.HasSuffix(strings.Split(url, "?")[0], "/darts") {
 		t.Fatal("test ran against the main database name")
+	}
+}
+
+func TestSettingsNeedAdmin(t *testing.T) {
+	url, err := store.TestDatabaseURL()
+	if err != nil {
+		if store.IsUnavailable(err) {
+			t.Skip(err)
+		}
+		t.Fatal(err)
+	}
+	t.Setenv("DATABASE_URL", url)
+	t.Setenv("DARTS_CONFIG", filepath.Join(t.TempDir(), "missing.env"))
+	t.Setenv("DATA_DIR", t.TempDir())
+	t.Setenv("SHOP_KEY", "test-shop-key")
+	t.Setenv("DARTS_ENV", "local")
+	t.Setenv("DARTS_ADMIN_PASSWORD", "")
+	t.Setenv("SERVER_URL", "http://127.0.0.1:8741")
+	backend, err := run.Open()
+	if err != nil {
+		if store.IsUnavailable(err) {
+			t.Skip(err)
+		}
+		t.Fatal(err)
+	}
+	unlock, err := backend.Store.LockAuth(context.Background())
+	if err != nil {
+		backend.Store.Close()
+		t.Fatal(err)
+	}
+	defer backend.Store.Close()
+	defer unlock()
+	if err := backend.Store.ClearAuth(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	app := NewApp(backend)
+	if app.ServerURL() != "http://127.0.0.1:8741" {
+		t.Fatal(app.ServerURL())
+	}
+	if _, err := app.SaveSettings("DARTS", "#2F6FED", "ул. Ленина, 12"); err == nil || !strings.Contains(err.Error(), "администратор") {
+		t.Fatal(err)
+	}
+	if err := app.AdminSetup("correct-horse"); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := app.SaveSettings("Цех", "#2F6FED", "ул. Ленина, 12")
+	if err != nil || saved.Name != "Цех" {
+		t.Fatal(err, saved.Name)
+	}
+	if err := app.AdminLogout(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.Reviews(); err == nil {
+		t.Fatal("reviews opened after logout")
+	}
+}
+
+func TestRepeatLoginDropsPreviousSession(t *testing.T) {
+	url, err := store.TestDatabaseURL()
+	if err != nil {
+		if store.IsUnavailable(err) {
+			t.Skip(err)
+		}
+		t.Fatal(err)
+	}
+	t.Setenv("DATABASE_URL", url)
+	t.Setenv("DARTS_CONFIG", filepath.Join(t.TempDir(), "missing.env"))
+	t.Setenv("DATA_DIR", t.TempDir())
+	t.Setenv("SHOP_KEY", "test-shop-key")
+	t.Setenv("DARTS_ENV", "local")
+	t.Setenv("DARTS_ADMIN_PASSWORD", "")
+	backend, err := run.Open()
+	if err != nil {
+		if store.IsUnavailable(err) {
+			t.Skip(err)
+		}
+		t.Fatal(err)
+	}
+	unlock, err := backend.Store.LockAuth(context.Background())
+	if err != nil {
+		backend.Store.Close()
+		t.Fatal(err)
+	}
+	defer backend.Store.Close()
+	defer unlock()
+	if err := backend.Store.ClearAuth(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	app := NewApp(backend)
+	ctx := context.Background()
+	if err := app.AdminSetup("correct-horse"); err != nil {
+		t.Fatal(err)
+	}
+	first := app.adminToken
+	if err := app.AdminLogin("correct-horse"); err != nil {
+		t.Fatal(err)
+	}
+	second := app.adminToken
+	if first == "" || second == "" || first == second {
+		t.Fatal("login did not replace the session")
+	}
+	if _, err := backend.Store.AccountByToken(ctx, first); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("previous session still valid", err)
+	}
+	if _, err := backend.Store.AccountByToken(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.AdminLogout(); err != nil {
+		t.Fatal(err)
+	}
+	if app.adminToken != "" {
+		t.Fatal("token kept after logout")
+	}
+	if _, err := backend.Store.AccountByToken(ctx, second); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("logout left the session", err)
 	}
 }
