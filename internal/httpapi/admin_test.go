@@ -48,8 +48,8 @@ func TestAdminEndpointsNeedLogin(t *testing.T) {
 		}
 	}
 	orders := shopDo(h, http.MethodGet, "/api/shop/orders", "")
-	if orders.Code != http.StatusOK {
-		t.Fatalf("orders still need the shop key: %d %s", orders.Code, orders.Body.String())
+	if orders.Code != http.StatusUnauthorized {
+		t.Fatalf("shop key must not open orders: %d %s", orders.Code, orders.Body.String())
 	}
 }
 
@@ -177,5 +177,29 @@ func TestProductionLoginRejectsPlaceholder(t *testing.T) {
 	ok := do(h, http.MethodPost, "/api/admin/login", `{"password":"correct-horse"}`, nil)
 	if ok.Code != http.StatusOK {
 		t.Fatalf("real login: %d %s", ok.Code, ok.Body.String())
+	}
+	adminCookie := ok.Result().Cookies()
+	if len(adminCookie) != 1 || adminCookie[0].SameSite != http.SameSiteStrictMode {
+		t.Fatalf("admin cookie: %+v", adminCookie)
+	}
+	placeholderWorker := do(h, http.MethodPost, "/api/admin/workers", `{"login":"ivan","name":"Иван","password":"change-me"}`, adminCookie[0])
+	if placeholderWorker.Code != http.StatusBadRequest || !strings.Contains(placeholderWorker.Body.String(), "заглушка") {
+		t.Fatalf("placeholder worker: %d %s", placeholderWorker.Code, placeholderWorker.Body.String())
+	}
+	worker := do(h, http.MethodPost, "/api/admin/workers", `{"login":"ivan","name":"Иван","password":"worker-pass-1"}`, adminCookie[0])
+	if worker.Code != http.StatusOK {
+		t.Fatalf("create worker: %d %s", worker.Code, worker.Body.String())
+	}
+	workerBad := do(h, http.MethodPost, "/api/admin/login", `{"login":"ivan","password":"change-me"}`, nil)
+	if workerBad.Code != http.StatusUnauthorized || !strings.Contains(workerBad.Body.String(), "заглушка") {
+		t.Fatalf("worker placeholder: %d %s", workerBad.Code, workerBad.Body.String())
+	}
+	workerOK := do(h, http.MethodPost, "/api/admin/login", `{"login":"ivan","password":"worker-pass-1"}`, nil)
+	if workerOK.Code != http.StatusOK {
+		t.Fatalf("worker login: %d %s", workerOK.Code, workerOK.Body.String())
+	}
+	staffCookie := workerOK.Result().Cookies()
+	if len(staffCookie) != 1 || staffCookie[0].SameSite != http.SameSiteStrictMode {
+		t.Fatalf("worker cookie: %+v", staffCookie)
 	}
 }

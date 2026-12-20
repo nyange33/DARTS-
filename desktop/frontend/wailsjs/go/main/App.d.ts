@@ -1,15 +1,17 @@
 export function AssetBase(): Promise<string>;
 export function ServerURL(): Promise<string>;
-export function AdminStatus(): Promise<{ needsSetup: boolean; loggedIn: boolean }>;
+export function AdminStatus(): Promise<{ needsSetup: boolean; loggedIn: boolean; role: string; login: string; name: string; id: string }>;
 export function AdminSetup(password: string): Promise<void>;
 export function AdminLogin(password: string): Promise<void>;
+export function Login(login: string, password: string): Promise<{ needsSetup: boolean; loggedIn: boolean; role: string; login: string; name: string; id: string }>;
 export function AdminLogout(): Promise<void>;
-export function ListOrders(query: string, status: string, limit: number, offset: number): Promise<any>;
+export function ListOrders(query: string, status: string, assignee: string, limit: number, offset: number): Promise<any>;
 export function CreateOrder(input: any, filename: string, contentBase64: string): Promise<any>;
 export function GetOrder(id: string): Promise<any>;
 export function SetStatus(id: string, status: string): Promise<any>;
 export function SetPrice(id: string, diagnosis: number, repair: number): Promise<any>;
 export function ConfirmInPerson(id: string): Promise<any>;
+export function AssignOrder(id: string, userId: string): Promise<any>;
 export function Messages(id: string): Promise<any>;
 export function PostMessage(id: string, body: string): Promise<any>;
 export function Settings(): Promise<any>;
@@ -23,3 +25,8 @@ export function UploadLogo(filename: string, contentBase64: string): Promise<any
 export function ResetLogo(): Promise<any>;
 export function UploadSiteImage(kind: string, label: string, filename: string, contentBase64: string): Promise<any>;
 export function DeleteImage(id: string): Promise<void>;
+export function Workers(): Promise<any>;
+export function CreateWorker(login: string, name: string, password: string): Promise<any>;
+export function UpdateWorker(id: string, login: string, name: string, blocked: boolean): Promise<any>;
+export function ResetWorkerPassword(id: string, password: string): Promise<void>;
+export function DeleteWorker(id: string): Promise<void>;

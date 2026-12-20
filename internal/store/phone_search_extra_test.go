@@ -110,7 +110,7 @@ func TestListFindsPhoneAndOrderNumberFormats(t *testing.T) {
 
 	for _, q := range phoneQueries {
 		t.Run("phone_"+q, func(t *testing.T) {
-			res, err := s.List(ctx, q, "", 20, 0)
+			res, err := s.List(ctx, q, "", "", 20, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -131,7 +131,7 @@ func TestListFindsPhoneAndOrderNumberFormats(t *testing.T) {
 
 	for _, q := range orderNumQueries {
 		t.Run("order_"+q, func(t *testing.T) {
-			res, err := s.List(ctx, q, "", 20, 0)
+			res, err := s.List(ctx, q, "", "", 20, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
