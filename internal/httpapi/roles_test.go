@@ -69,6 +69,7 @@ func TestWorkerSeesOnlyOwnOrders(t *testing.T) {
 		{http.MethodGet, "/api/shop/images"},
 		{http.MethodGet, "/api/admin/workers"},
 		{http.MethodPost, "/api/admin/workers"},
+		{http.MethodGet, "/api/admin/stats"},
 		{http.MethodPost, "/api/shop/orders/" + own.ID + "/assign"},
 	} {
 		rec := do(h, p.method, p.path, `{}`, ivanCookie)

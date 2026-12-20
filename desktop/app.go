@@ -325,12 +325,40 @@ func (a *App) Reviews() ([]store.Review, error) {
 	return list, err
 }
 
-func (a *App) AddReview(name, body string, stars int) (store.Review, error) {
+func (a *App) AddReview(name, body string, stars int, orderID string) (store.Review, error) {
 	var rev store.Review
 	err := a.call(http.MethodPost, "/api/shop/reviews", map[string]any{
-		"name": name, "body": body, "stars": stars,
+		"name": name, "body": body, "stars": stars, "orderId": orderID,
 	}, &rev)
 	return rev, err
+}
+
+func (a *App) LinkReview(id, orderID string) (store.Review, error) {
+	var rev store.Review
+	err := a.call(http.MethodPost, "/api/shop/reviews/"+url.PathEscape(id)+"/order", map[string]string{
+		"orderId": orderID,
+	}, &rev)
+	return rev, err
+}
+
+func (a *App) MasterStats(from, to string) (map[string]any, error) {
+	q := url.Values{}
+	if from != "" {
+		q.Set("from", from)
+	}
+	if to != "" {
+		q.Set("to", to)
+	}
+	path := "/api/admin/stats"
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var out map[string]any
+	err := a.call(http.MethodGet, path, nil, &out)
+	if out == nil {
+		out = map[string]any{"masters": []any{}}
+	}
+	return out, err
 }
 
 func (a *App) PublishReview(id string, published bool) error {

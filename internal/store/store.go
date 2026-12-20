@@ -68,12 +68,16 @@ type Message struct {
 }
 
 type Review struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Body      string    `json:"body"`
-	Stars     int       `json:"stars"`
-	Published bool      `json:"published"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	Body         string    `json:"body"`
+	Stars        int       `json:"stars"`
+	Published    bool      `json:"published"`
+	CreatedAt    time.Time `json:"createdAt"`
+	OrderID      string    `json:"orderId,omitempty"`
+	OrderNumber  string    `json:"orderNumber,omitempty"`
+	AssignedTo   string    `json:"assignedTo,omitempty"`
+	AssigneeName string    `json:"assigneeName,omitempty"`
 }
 
 type Settings struct {
@@ -216,8 +220,11 @@ CREATE TABLE IF NOT EXISTS reviews (
     body text NOT NULL,
     stars int NOT NULL,
     published boolean NOT NULL DEFAULT false,
-    created_at timestamptz NOT NULL DEFAULT now()
+    created_at timestamptz NOT NULL DEFAULT now(),
+    order_id uuid
 );
+ALTER TABLE reviews ADD COLUMN IF NOT EXISTS order_id uuid;
+CREATE INDEX IF NOT EXISTS reviews_order_idx ON reviews (order_id);
 
 CREATE TABLE IF NOT EXISTS site_images (
     id uuid PRIMARY KEY,
@@ -299,6 +306,11 @@ BEGIN
         ALTER TABLE orders
             ADD CONSTRAINT orders_assigned_fk
             FOREIGN KEY (assigned_to) REFERENCES users (id) ON DELETE SET NULL;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'reviews_order_fk') THEN
+        ALTER TABLE reviews
+            ADD CONSTRAINT reviews_order_fk
+            FOREIGN KEY (order_id) REFERENCES orders (id) ON DELETE SET NULL;
     END IF;
 END $$;
 `)
@@ -1031,18 +1043,56 @@ func (s *Store) Images(ctx context.Context) ([]SiteImage, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) AddReview(ctx context.Context, name, body string, stars int) (Review, error) {
+func (s *Store) AddReview(ctx context.Context, name, body string, stars int, orderID string) (Review, error) {
 	name = strings.TrimSpace(name)
 	body = strings.TrimSpace(body)
+	orderID = strings.TrimSpace(orderID)
 	if name == "" || body == "" || stars < 1 || stars > 5 {
 		return Review{}, InputError{Msg: "нужны имя, текст и от 1 до 5 звёзд"}
 	}
 	if utf8.RuneCountInString(name) > 80 || utf8.RuneCountInString(body) > 1000 {
 		return Review{}, InputError{Msg: "имя или текст отзыва слишком длинные"}
 	}
-	r := Review{ID: uuid.NewString(), Name: name, Body: body, Stars: stars, Published: false, CreatedAt: time.Now().UTC()}
-	_, err := s.pool.Exec(ctx, `INSERT INTO reviews (id, name, body, stars, published, created_at) VALUES ($1,$2,$3,$4,false,$5)`, r.ID, r.Name, r.Body, r.Stars, r.CreatedAt)
-	return r, err
+	if orderID == "" {
+		return Review{}, InputError{Msg: "нужен заказ, к которому относится отзыв"}
+	}
+	if err := checkID(orderID); err != nil {
+		return Review{}, err
+	}
+	if _, err := s.OrderByID(ctx, orderID, true); err != nil {
+		return Review{}, err
+	}
+	r := Review{ID: uuid.NewString(), Name: name, Body: body, Stars: stars, Published: false, CreatedAt: time.Now().UTC(), OrderID: orderID}
+	_, err := s.pool.Exec(ctx, `INSERT INTO reviews (id, name, body, stars, published, created_at, order_id) VALUES ($1,$2,$3,$4,false,$5,$6)`, r.ID, r.Name, r.Body, r.Stars, r.CreatedAt, orderID)
+	if err != nil {
+		return Review{}, err
+	}
+	return s.reviewByID(ctx, r.ID)
+}
+
+// LinkReview привязывает старый отзыв к заказу. Мастер берётся из orders.assigned_to.
+func (s *Store) LinkReview(ctx context.Context, reviewID, orderID string) (Review, error) {
+	if err := checkID(reviewID); err != nil {
+		return Review{}, err
+	}
+	orderID = strings.TrimSpace(orderID)
+	if orderID == "" {
+		return Review{}, InputError{Msg: "нужен заказ, к которому относится отзыв"}
+	}
+	if err := checkID(orderID); err != nil {
+		return Review{}, err
+	}
+	if _, err := s.OrderByID(ctx, orderID, true); err != nil {
+		return Review{}, err
+	}
+	tag, err := s.pool.Exec(ctx, `UPDATE reviews SET order_id = $1 WHERE id = $2`, orderID, reviewID)
+	if err != nil {
+		return Review{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		return Review{}, ErrNotFound
+	}
+	return s.reviewByID(ctx, reviewID)
 }
 
 func (s *Store) PublishReview(ctx context.Context, id string, published bool) error {
@@ -1073,12 +1123,30 @@ func (s *Store) PublishReview(ctx context.Context, id string, published bool) er
 	return nil
 }
 
-func (s *Store) Reviews(ctx context.Context, onlyPublished bool) ([]Review, error) {
-	sql := `SELECT id::text, name, body, stars, published, created_at FROM reviews`
-	if onlyPublished {
-		sql += ` WHERE published`
+const reviewCols = `r.id::text, r.name, r.body, r.stars, r.published, r.created_at,
+COALESCE(r.order_id::text, ''), COALESCE(o.public_number, ''), COALESCE(o.assigned_to::text, ''),
+COALESCE((SELECT CASE WHEN u.name <> '' THEN u.name ELSE u.login END FROM users u WHERE u.id = o.assigned_to), '')`
+
+func scanReview(scan func(dest ...any) error) (Review, error) {
+	var r Review
+	err := scan(&r.ID, &r.Name, &r.Body, &r.Stars, &r.Published, &r.CreatedAt, &r.OrderID, &r.OrderNumber, &r.AssignedTo, &r.AssigneeName)
+	return r, err
+}
+
+func (s *Store) reviewByID(ctx context.Context, id string) (Review, error) {
+	r, err := scanReview(s.pool.QueryRow(ctx, `SELECT `+reviewCols+` FROM reviews r LEFT JOIN orders o ON o.id = r.order_id WHERE r.id = $1`, id).Scan)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Review{}, ErrNotFound
 	}
-	sql += ` ORDER BY created_at DESC`
+	return r, err
+}
+
+func (s *Store) Reviews(ctx context.Context, onlyPublished bool) ([]Review, error) {
+	sql := `SELECT ` + reviewCols + ` FROM reviews r LEFT JOIN orders o ON o.id = r.order_id`
+	if onlyPublished {
+		sql += ` WHERE r.published`
+	}
+	sql += ` ORDER BY r.created_at DESC`
 	rows, err := s.pool.Query(ctx, sql)
 	if err != nil {
 		return nil, err
@@ -1086,8 +1154,8 @@ func (s *Store) Reviews(ctx context.Context, onlyPublished bool) ([]Review, erro
 	defer rows.Close()
 	out := []Review{}
 	for rows.Next() {
-		var r Review
-		if err := rows.Scan(&r.ID, &r.Name, &r.Body, &r.Stars, &r.Published, &r.CreatedAt); err != nil {
+		r, err := scanReview(rows.Scan)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, r)

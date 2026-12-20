@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -41,6 +42,7 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/public/settings", s.publicSettings)
 	mux.HandleFunc("GET /api/public/reviews", s.publicReviews)
+	mux.HandleFunc("GET /api/public/masters", s.publicMasters)
 	mux.HandleFunc("GET /api/public/images", s.publicImages)
 	mux.HandleFunc("GET /api/public/chrome", s.publicChrome)
 	mux.HandleFunc("GET /api/public/pages", s.publicPages)
@@ -95,6 +97,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/shop/reviews", s.admin(s.shopReviews))
 	mux.HandleFunc("POST /api/shop/reviews", s.admin(s.createReview))
 	mux.HandleFunc("POST /api/shop/reviews/{id}/publish", s.admin(s.publishReview))
+	mux.HandleFunc("POST /api/shop/reviews/{id}/order", s.admin(s.linkReview))
+	mux.HandleFunc("GET /api/admin/stats", s.admin(s.adminStats))
 	mux.HandleFunc("GET /api/shop/images", s.admin(s.shopImages))
 	mux.HandleFunc("POST /api/shop/images", s.admin(s.uploadSiteImage))
 	mux.HandleFunc("DELETE /api/shop/images/{id}", s.admin(s.deleteImage))
@@ -140,6 +144,15 @@ func (s *Server) publicSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) publicReviews(w http.ResponseWriter, r *http.Request) {
 	list, err := s.Store.Reviews(r.Context(), true)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) publicMasters(w http.ResponseWriter, r *http.Request) {
+	list, err := s.Store.PublicMasters(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -592,19 +605,53 @@ func (s *Server) shopReviews(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) createReview(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name  string `json:"name"`
-		Body  string `json:"body"`
-		Stars int    `json:"stars"`
+		Name    string `json:"name"`
+		Body    string `json:"body"`
+		Stars   int    `json:"stars"`
+		OrderID string `json:"orderId"`
 	}
 	if !readJSON(w, r, &body) {
 		return
 	}
-	rev, err := s.Store.AddReview(r.Context(), body.Name, body.Body, body.Stars)
+	rev, err := s.Store.AddReview(r.Context(), body.Name, body.Body, body.Stars, body.OrderID)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, rev)
+}
+
+func (s *Server) linkReview(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		OrderID string `json:"orderId"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	rev, err := s.Store.LinkReview(r.Context(), r.PathValue("id"), body.OrderID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rev)
+}
+
+func (s *Server) adminStats(w http.ResponseWriter, r *http.Request) {
+	from, to, err := store.ParseStatsPeriod(r.URL.Query().Get("from"), r.URL.Query().Get("to"), time.Now())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	list, err := s.Store.MasterStats(r.Context(), from, to)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"from":    from,
+		"to":      to,
+		"masters": list,
+	})
 }
 
 func (s *Server) publishReview(w http.ResponseWriter, r *http.Request) {

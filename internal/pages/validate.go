@@ -292,6 +292,22 @@ func validateBlock(b Block) error {
 			}
 		}
 		return nil
+	case "masters":
+		var d struct {
+			Title   string `json:"title"`
+			Limit   int    `json:"limit"`
+			Enabled *bool  `json:"enabled"`
+		}
+		if err := decode(b.Data, &d); err != nil {
+			return err
+		}
+		if err := optional("заголовок", d.Title, MaxTitle); err != nil {
+			return err
+		}
+		if d.Limit < 0 || d.Limit > 12 {
+			return fmt.Errorf("в блоке мастеров от 1 до 12 человек")
+		}
+		return nil
 	default:
 		return fmt.Errorf("неизвестный тип блока")
 	}

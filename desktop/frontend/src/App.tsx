@@ -32,7 +32,8 @@ type Worker = { id: string; login: string; name: string; role: string; blocked: 
 
 type Message = { id: string; author: string; body: string; createdAt: string };
 type Settings = { name: string; color: string; address: string; logoUrl?: string };
-type Review = { id: string; name: string; body: string; stars: number; published: boolean };
+type Review = { id: string; name: string; body: string; stars: number; published: boolean; orderId?: string; orderNumber?: string; assignedTo?: string; assigneeName?: string };
+type MasterStat = { id: string; name: string; login: string; role: string; issuedCount: number; issuedSum: number; avgCheck: number; avgRepairHours: number; reviewCount: number; rating: number };
 type Image = { id: string; kind: string; label: string; url: string };
 type Tab = "orders" | "chat" | "new" | "settings";
 
@@ -1309,33 +1310,45 @@ function SettingsScreen(props: { settings: Settings; base: string; workers: Work
 }
 
 function SettingsPanel(props: { settings: Settings; base: string; serverURL: string; workers: Worker[]; theme: string; onTheme: (theme: string) => void; onWorkers: (list: Worker[]) => void; onSaved: (s: Settings) => void; onError: (s: string) => void; onLogout: () => Promise<void> }) {
-  const [part, setPart] = useState<"look" | "images" | "reviews" | "address" | "staff">("look");
+  const [part, setPart] = useState<"look" | "images" | "reviews" | "address" | "staff" | "stats">("look");
   const [name, setName] = useState(props.settings.name);
   const [color, setColor] = useState(props.settings.color);
   const [address, setAddress] = useState(props.settings.address);
   const [reviews, setReviews] = useState<Review[]>([]);
   const [images, setImages] = useState<Image[]>([]);
-  const [draft, setDraft] = useState({ name: "", body: "", stars: 5 });
+  const [draft, setDraft] = useState({ name: "", body: "", stars: 5, orderId: "" });
+  const [reviewOrders, setReviewOrders] = useState<Order[]>([]);
 
   useEffect(() => {
     setName(props.settings.name);
     setColor(props.settings.color);
     setAddress(props.settings.address);
-    Promise.all([api.Reviews(), api.Images()]).then(([r, i]) => { setReviews(r || []); setImages(i || []); }).catch((e) => props.onError(textOf(e)));
+    Promise.all([api.Reviews(), api.Images(), api.ListOrdersSorted("", "", "", "created", "desc", 50, 0)]).then(([r, i, list]) => {
+      setReviews(r || []);
+      setImages(i || []);
+      setReviewOrders((list && list.orders) || []);
+    }).catch((e) => props.onError(textOf(e)));
   }, [props.settings]);
 
   return (
     <>
       <div className="page-head">
         <div>
-          <h1>{part === "look" ? "Оформление" : part === "images" ? "Картинки" : part === "reviews" ? "Отзывы" : "Адрес"}</h1>
-          <p className="lead">Название, цвет и знак видны и в окне мастера, и на сайте клиента.</p>
+          <h1>{part === "look" ? "Оформление" : part === "images" ? "Картинки" : part === "reviews" ? "Отзывы" : part === "stats" ? "Статистика" : part === "staff" ? "Сотрудники" : "Адрес"}</h1>
+          <p className="lead">{
+            part === "look" ? "Название, цвет и знак видны и в окне мастера, и на сайте клиента."
+            : part === "images" ? "Обложка и снимки на странице входа."
+            : part === "reviews" ? "Отзыв привязан к заказу, мастер берётся из этого заказа."
+            : part === "stats" ? "Цифры по каждому мастеру за выбранный период."
+            : part === "staff" ? "Логин, имя и доступ работников."
+            : "Одна точка, где клиент забирает устройство."
+          }</p>
           {props.serverURL && <p className="lead">Сервер: {props.serverURL}</p>}
         </div>
         <button className="btn ghost" type="button" onClick={() => { void props.onLogout().catch((e) => props.onError(textOf(e))); }}>Выйти</button>
       </div>
       <div className="tabs subtabs">
-        {([["look", "Оформление"], ["images", "Картинки"], ["reviews", "Отзывы"], ["address", "Адрес"], ["staff", "Сотрудники"]] as const).map(([id, label]) => (
+        {([["look", "Оформление"], ["images", "Картинки"], ["reviews", "Отзывы"], ["stats", "Статистика"], ["address", "Адрес"], ["staff", "Сотрудники"]] as const).map(([id, label]) => (
           <button key={id} className={part === id ? "on" : ""} onClick={() => setPart(id)}>{label}</button>
         ))}
       </div>
@@ -1429,13 +1442,19 @@ function SettingsPanel(props: { settings: Settings; base: string; serverURL: str
           <form className="fields" onSubmit={async (e) => {
             e.preventDefault();
             try {
-              await api.AddReview(draft.name, draft.body, Number(draft.stars));
-              setDraft({ name: "", body: "", stars: 5 });
+              await api.AddReview(draft.name, draft.body, Number(draft.stars), draft.orderId);
+              setDraft({ name: "", body: "", stars: 5, orderId: "" });
               setReviews(await api.Reviews());
             } catch (err) { props.onError(textOf(err)); }
           }}>
             <label className="field">Имя<input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} required /></label>
             <label className="field">Звёзды<input type="number" min={1} max={5} value={draft.stars} onChange={(e) => setDraft({ ...draft, stars: Number(e.target.value) })} /></label>
+            <label className="field">Заказ
+              <select value={draft.orderId} onChange={(e) => setDraft({ ...draft, orderId: e.target.value })} required>
+                <option value="">Выберите заказ</option>
+                {reviewOrders.map((o) => <option key={o.id} value={o.id}>#{o.number} · {o.clientName} · {o.assigneeName || "без мастера"}</option>)}
+              </select>
+            </label>
             <label className="field wide">Текст<textarea value={draft.body} onChange={(e) => setDraft({ ...draft, body: e.target.value })} required /></label>
             <button className="btn">Добавить отзыв</button>
           </form>
@@ -1443,6 +1462,19 @@ function SettingsPanel(props: { settings: Settings; base: string; serverURL: str
             <div key={r.id} style={{ marginTop: 14 }}>
               <strong>{r.name}</strong> {"★".repeat(r.stars)}
               <p>{r.body}</p>
+              <p className="lead">{r.orderNumber ? `Заказ #${r.orderNumber}` : "Заказ не указан"}{r.assigneeName ? ` · ${r.assigneeName}` : ""}</p>
+              {!r.orderId && (
+                <label className="field">Привязать к заказу
+                  <select defaultValue="" onChange={async (e) => {
+                    if (!e.target.value) return;
+                    try { await api.LinkReview(r.id, e.target.value); setReviews(await api.Reviews()); }
+                    catch (err) { props.onError(textOf(err)); }
+                  }}>
+                    <option value="">Выберите заказ</option>
+                    {reviewOrders.map((o) => <option key={o.id} value={o.id}>#{o.number} · {o.clientName}</option>)}
+                  </select>
+                </label>
+              )}
               <button className="btn ghost" onClick={async () => {
                 try { await api.PublishReview(r.id, !r.published); setReviews(await api.Reviews()); }
                 catch (err) { props.onError(textOf(err)); }
@@ -1451,6 +1483,7 @@ function SettingsPanel(props: { settings: Settings; base: string; serverURL: str
           ))}
         </section>
       )}
+      {part === "stats" && <StatsPanel onError={props.onError} />}
       {part === "address" && (
         <form className="card stack" onSubmit={async (e) => {
           e.preventDefault();
@@ -1464,6 +1497,80 @@ function SettingsPanel(props: { settings: Settings; base: string; serverURL: str
       )}
       {part === "staff" && <StaffPanel workers={props.workers} onWorkers={props.onWorkers} onError={props.onError} />}
     </>
+  );
+}
+
+function monthStart() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`;
+}
+
+function todayISO() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function hoursLabel(hours: number) {
+  if (!hours) return "—";
+  if (hours < 24) return `${hours.toFixed(1)} ч`;
+  return `${(hours / 24).toFixed(1)} д`;
+}
+
+function StatsPanel(props: { onError: (s: string) => void }) {
+  const [from, setFrom] = useState(monthStart);
+  const [to, setTo] = useState(todayISO);
+  const [rows, setRows] = useState<MasterStat[]>([]);
+
+  async function load(nextFrom = from, nextTo = to) {
+    try {
+      const res = await api.MasterStats(nextFrom, nextTo);
+      setRows((res && res.masters) || []);
+    } catch (e) {
+      props.onError(textOf(e));
+    }
+  }
+
+  useEffect(() => { void load(); }, []);
+
+  return (
+    <section className="card">
+      <h2>Статистика мастеров</h2>
+      <p className="lead">Считаются заказы в статусе «Выдан» за выбранный период. Отзыв относится к мастеру через заказ.</p>
+      <form className="stats-period" onSubmit={(e) => { e.preventDefault(); void load(); }}>
+        <label className="field">С<input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+        <label className="field">По<input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
+        <button className="btn">Показать</button>
+      </form>
+      <div className="table-wrap solo">
+        <table>
+          <thead>
+            <tr>
+              <th>Мастер</th>
+              <th>Выдано</th>
+              <th>Сумма</th>
+              <th>Средний чек</th>
+              <th>Средний срок</th>
+              <th>Отзывы</th>
+              <th>Рейтинг</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.id}>
+                <td>{row.name}{row.role === "admin" ? " · админ" : ""}</td>
+                <td>{row.issuedCount}</td>
+                <td>{money(row.issuedSum)}</td>
+                <td>{row.issuedCount ? money(row.avgCheck) : "—"}</td>
+                <td>{row.issuedCount ? hoursLabel(row.avgRepairHours) : "—"}</td>
+                <td>{row.reviewCount}</td>
+                <td>{row.reviewCount ? row.rating.toFixed(1) : "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {rows.length === 0 && <p className="empty">Мастеров пока нет</p>}
+    </section>
   );
 }
 

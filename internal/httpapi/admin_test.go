@@ -33,6 +33,7 @@ func TestAdminEndpointsNeedLogin(t *testing.T) {
 		{http.MethodGet, "/api/shop/reviews"},
 		{http.MethodPost, "/api/shop/reviews"},
 		{http.MethodPost, "/api/shop/reviews/00000000-0000-0000-0000-000000000000/publish"},
+		{http.MethodGet, "/api/admin/stats"},
 		{http.MethodGet, "/api/shop/images"},
 		{http.MethodPost, "/api/shop/images"},
 		{http.MethodDelete, "/api/shop/images/00000000-0000-0000-0000-000000000000"},

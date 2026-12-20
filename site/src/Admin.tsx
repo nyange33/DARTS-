@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { go, send, upload } from "./api";
 import { BlocksView, emptyBlock } from "./Blocks";
-import { BLOCK_TYPES, type AdminPage, type Block, type Chrome, type Settings, type Staff, type SupportChat, type Message } from "./types";
+import { BLOCK_TYPES, type AdminPage, type Block, type Chrome, type PublicMaster, type Settings, type Staff, type SupportChat, type Message } from "./types";
 
 export function AdminApp() {
   const [staff, setStaff] = useState<Staff | null>(null);
@@ -58,6 +58,7 @@ function Editor(props: { staff: Staff }) {
   const [page, setPage] = useState<AdminPage | null>(null);
   const [chrome, setChrome] = useState<Chrome | null>(null);
   const [settings, setSettings] = useState<Settings>({ name: "DARTS", color: "#0f766e", address: "" });
+  const [masters, setMasters] = useState<PublicMaster[]>([]);
   const [tab, setTab] = useState<"page" | "chrome" | "chats">("page");
   const [selected, setSelected] = useState("");
   const [error, setError] = useState("");
@@ -65,13 +66,15 @@ function Editor(props: { staff: Staff }) {
   const [drag, setDrag] = useState<number | null>(null);
 
   async function load() {
-    const [list, st, ch] = await Promise.all([
+    const [list, st, ch, tops] = await Promise.all([
       send("/api/admin/pages"),
       send("/api/public/settings"),
       send("/api/admin/chrome"),
+      send("/api/public/masters"),
     ]);
     setPages(list || []);
     setSettings(st);
+    setMasters(tops || []);
     setChrome(JSON.parse(typeof ch.draft === "string" ? ch.draft : JSON.stringify(ch.draft)));
     const current = (list || []).find((p: AdminPage) => p.slug === slug) || list[0];
     if (current) {
@@ -216,6 +219,7 @@ function Editor(props: { staff: Staff }) {
                 <BlocksView
                   blocks={blocks}
                   settings={settings}
+                  masters={masters}
                   editable
                   onEdit={(id, data) => updateBlocks(blocks.map((b) => b.id === id ? { ...b, data } : b))}
                 />
