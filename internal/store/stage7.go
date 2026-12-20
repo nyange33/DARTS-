@@ -85,12 +85,13 @@ func (s *Store) AddPhoto(ctx context.Context, id, path string) (Order, error) {
 		return Order{}, err
 	}
 	defer tx.Rollback(ctx)
-	var exists bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM orders WHERE id = $1)`, id).Scan(&exists); err != nil {
-		return Order{}, err
-	}
-	if !exists {
+	var locked string
+	err = tx.QueryRow(ctx, `SELECT id::text FROM orders WHERE id = $1 FOR UPDATE`, id).Scan(&locked)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return Order{}, ErrNotFound
+	}
+	if err != nil {
+		return Order{}, err
 	}
 	var n int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM order_photos WHERE order_id = $1`, id).Scan(&n); err != nil {
@@ -234,7 +235,8 @@ func scanChatOrder(row scanner) (Order, string, *time.Time, int, error) {
 	var digits, photo, assigned, assigneeName, prevStatus, lastBody string
 	var issued, changedAt, lastAt *time.Time
 	var unread int
-	err := row.Scan(&o.ID, &o.Number, &o.ClientName, &digits, &o.Model, &o.SerialNumber, &o.Kit, &o.Fault, &o.DiagnosisAmount, &o.RepairAmount, &o.PriceConfirmed, &o.Status, &photo, &o.CreatedAt, &issued, &assigned, &assigneeName, &prevStatus, &changedAt, &lastBody, &lastAt, &unread)
+	var canUndo bool
+	err := row.Scan(&o.ID, &o.Number, &o.ClientName, &digits, &o.Model, &o.SerialNumber, &o.Kit, &o.Fault, &o.DiagnosisAmount, &o.RepairAmount, &o.PriceConfirmed, &o.Status, &photo, &o.CreatedAt, &issued, &assigned, &assigneeName, &prevStatus, &changedAt, &canUndo, &lastBody, &lastAt, &unread)
 	if err != nil {
 		return Order{}, "", nil, 0, err
 	}
@@ -249,6 +251,6 @@ func scanChatOrder(row scanner) (Order, string, *time.Time, int, error) {
 	o.Phone = phone.Display(digits)
 	o.AssignedTo = assigned
 	o.AssigneeName = assigneeName
-	o.CanUndo = undoOpen(prevStatus, changedAt, time.Now())
+	o.CanUndo = canUndo
 	return o, lastBody, lastAt, unread, nil
 }

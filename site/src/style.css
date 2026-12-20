@@ -119,6 +119,8 @@ input, textarea, select { border: 1px solid var(--line); border-radius: 12px; pa
 .cover { width: 100%; max-height: 280px; object-fit: contain; border-radius: 16px; background: #eef2f4; margin-bottom: 14px; }
 
 .home-contacts p { margin: 6px 0; }
+.masters-toggle { display: flex; align-items: center; gap: 8px; margin: 10px 0 12px; color: var(--ink); font-size: 14px; }
+.masters-toggle input { width: auto; margin: 0; }
 .chat-fab {
   position: fixed; right: 18px; bottom: 18px; z-index: 30;
   border: 0; border-radius: 999px; background: var(--accent); color: #fff; padding: 14px 18px; font-weight: 800;

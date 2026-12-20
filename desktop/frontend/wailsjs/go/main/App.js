@@ -22,8 +22,10 @@ export function PostMessage(id, body) { return window['go']['main']['App']['Post
 export function Settings() { return window['go']['main']['App']['Settings'](); }
 export function SaveSettings(name, color, address) { return window['go']['main']['App']['SaveSettings'](name, color, address); }
 export function Reviews() { return window['go']['main']['App']['Reviews'](); }
-export function AddReview(name, body, stars) { return window['go']['main']['App']['AddReview'](name, body, stars); }
+export function AddReview(name, body, stars, orderId) { return window['go']['main']['App']['AddReview'](name, body, stars, orderId); }
+export function LinkReview(id, orderId) { return window['go']['main']['App']['LinkReview'](id, orderId); }
 export function PublishReview(id, published) { return window['go']['main']['App']['PublishReview'](id, published); }
+export function MasterStats(from, to) { return window['go']['main']['App']['MasterStats'](from, to); }
 export function Images() { return window['go']['main']['App']['Images'](); }
 export function UploadOrderPhoto(id, filename, contentBase64) { return window['go']['main']['App']['UploadOrderPhoto'](id, filename, contentBase64); }
 export function UploadLogo(filename, contentBase64) { return window['go']['main']['App']['UploadLogo'](filename, contentBase64); }

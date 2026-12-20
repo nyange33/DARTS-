@@ -1,5 +1,5 @@
 import { go } from "./api";
-import type { Block, Settings } from "./types";
+import type { Block, PublicMaster, Settings } from "./types";
 
 function text(data: Record<string, unknown>, key: string) {
   const v = data[key];
@@ -12,6 +12,7 @@ export function BlocksView(props: {
   hours?: string;
   phone?: string;
   galleryFallback?: { url: string; label: string }[];
+  masters?: PublicMaster[];
   editable?: boolean;
   onEdit?: (id: string, data: Record<string, unknown>) => void;
 }) {
@@ -25,6 +26,7 @@ export function BlocksView(props: {
           hours={props.hours}
           phone={props.phone}
           galleryFallback={props.galleryFallback}
+          masters={props.masters}
           editable={props.editable}
           onEdit={props.onEdit}
         />
@@ -39,6 +41,7 @@ function BlockView(props: {
   hours?: string;
   phone?: string;
   galleryFallback?: { url: string; label: string }[];
+  masters?: PublicMaster[];
   editable?: boolean;
   onEdit?: (id: string, data: Record<string, unknown>) => void;
 }) {
@@ -203,6 +206,34 @@ function BlockView(props: {
     );
   }
 
+  if (props.block.type === "masters") {
+    const enabled = d.enabled !== false;
+    if (!enabled && !edit) return null;
+    const limit = typeof d.limit === "number" && d.limit > 0 ? d.limit : 5;
+    const list = (props.masters || []).slice(0, limit);
+    return (
+      <section className="block">
+        {edit ? <input value={text(d, "title")} onChange={(e) => set({ title: e.target.value })} /> : text(d, "title") ? <h2>{text(d, "title")}</h2> : <h2>Лучшие мастера</h2>}
+        {edit && (
+          <label className="masters-toggle">
+            <input type="checkbox" checked={enabled} onChange={(e) => set({ enabled: e.target.checked })} />
+            Показывать на сайте
+          </label>
+        )}
+        {!enabled && edit && <p className="muted">Блок скрыт. Включите показ, чтобы клиент его увидел.</p>}
+        <div className="services">
+          {list.map((m) => (
+            <article className="service" key={m.id}>
+              <strong>{m.name}</strong>
+              <p className="muted">{m.rating.toFixed(1)} · отзывов: {m.reviews}</p>
+            </article>
+          ))}
+        </div>
+        {list.length === 0 && <p className="muted">Пока нет опубликованных отзывов о мастерах.</p>}
+      </section>
+    );
+  }
+
   return null;
 }
 
@@ -217,5 +248,6 @@ export function emptyBlock(type: string): Block {
   if (type === "contacts") Object.assign(data, { title: "Контакты", address: "", phone: "", hours: "", showMap: true });
   if (type === "faq") Object.assign(data, { title: "Вопросы", items: [{ q: "Вопрос", a: "Ответ" }] });
   if (type === "services") Object.assign(data, { title: "Услуги", items: [{ title: "Услуга", text: "" }] });
+  if (type === "masters") Object.assign(data, { title: "Лучшие мастера", limit: 5, enabled: true });
   return { id, type, data };
 }

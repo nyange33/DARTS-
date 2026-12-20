@@ -85,6 +85,19 @@ func IsUnavailable(err error) bool {
 	return false
 }
 
+// ClearWorkerName нужен проверке публичного списка мастеров: пустое имя не должно показывать логин.
+func (s *Store) ClearWorkerName(ctx context.Context, id string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE users SET name = '' WHERE id = $1`, id)
+	return err
+}
+
+// ShiftStatusChanged ставит отметку смены статуса вперёд по часам базы.
+// Так проверяется откат, когда часы Go отстают от Postgres.
+func (s *Store) ShiftStatusChanged(ctx context.Context, id string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE orders SET status_changed_at = now() + interval '2 seconds' WHERE id = $1`, id)
+	return err
+}
+
 func databaseName(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {

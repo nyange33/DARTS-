@@ -4,7 +4,7 @@ import { BlocksView } from "./Blocks";
 import { SupportWidget } from "./Chat";
 import { OrderPage, StatusPage } from "./Order";
 import { AdminApp } from "./Admin";
-import type { Chrome, Page, Review, Settings, SiteImage } from "./types";
+import type { Chrome, Page, PublicMaster, Review, Settings, SiteImage } from "./types";
 
 function pathNow() {
   return window.location.pathname.replace(/\/+$/, "") || "/";
@@ -16,6 +16,7 @@ export default function App() {
   const [chrome, setChrome] = useState<Chrome | null>(null);
   const [images, setImages] = useState<SiteImage[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
+  const [masters, setMasters] = useState<PublicMaster[]>([]);
   const [page, setPage] = useState<Page | null>(null);
   const [error, setError] = useState("");
   const [menu, setMenu] = useState(false);
@@ -37,11 +38,13 @@ export default function App() {
       send("/api/public/chrome"),
       send("/api/public/images"),
       send("/api/public/reviews"),
-    ]).then(([st, ch, imgs, revs]) => {
+      send("/api/public/masters"),
+    ]).then(([st, ch, imgs, revs, tops]) => {
       setSettings(st);
       setChrome(ch);
       setImages(imgs || []);
       setReviews(revs || []);
+      setMasters(tops || []);
     }).catch((e) => setError(e.message));
   }, []);
 
@@ -87,7 +90,7 @@ export default function App() {
         {orderId && <OrderPage id={orderId} address={settings.address} onError={setError} />}
         {slug && page && (
           <>
-            <BlocksView blocks={page.blocks || []} settings={settings} hours={chrome?.hours} phone={chrome?.phone} galleryFallback={gallery} />
+            <BlocksView blocks={page.blocks || []} settings={settings} hours={chrome?.hours} phone={chrome?.phone} galleryFallback={gallery} masters={masters} />
             {path === "/" && reviews.length > 0 && (
               <section className="block">
                 <h2>Отзывы</h2>
@@ -95,6 +98,7 @@ export default function App() {
                   {reviews.map((r) => (
                     <article className="service" key={r.id}>
                       <strong>{r.name}</strong> <span className="stars">{"★".repeat(r.stars)}</span>
+                      {r.masterName && <p className="muted">Мастер: {r.masterName}</p>}
                       <p>{r.body}</p>
                     </article>
                   ))}

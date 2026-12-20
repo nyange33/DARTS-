@@ -28,6 +28,7 @@ func TestValidateKnownBlocks(t *testing.T) {
 		{ID: "66666666-6666-6666-6666-666666666666", Type: "gallery", Data: raw(map[string]any{"title": "Зал", "images": []map[string]string{{"url": "/uploads/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.jpg", "alt": "Зал"}}})},
 		{ID: "77777777-7777-7777-7777-777777777777", Type: "image", Data: raw(map[string]any{"url": "/uploads/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.png"})},
 		{ID: "88888888-8888-8888-8888-888888888888", Type: "services", Data: raw(map[string]any{"title": "Услуги", "items": []map[string]string{{"title": "Экраны", "text": "Замена стекла"}}})},
+		{ID: "99999999-9999-9999-9999-999999999999", Type: "masters", Data: raw(map[string]any{"title": "Лучшие мастера", "limit": 5, "enabled": true})},
 	}
 	if err := ValidateBlocks(ok); err != nil {
 		t.Fatal(err)

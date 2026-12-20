@@ -23,6 +23,10 @@ func (s *Server) publicPage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if page.PublishedAt == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "не найдено"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"slug":   page.Slug,
 		"title":  page.Title,
@@ -38,6 +42,9 @@ func (s *Server) publicPages(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]map[string]string, 0, len(list))
 	for _, p := range list {
+		if p.PublishedAt == nil {
+			continue
+		}
 		out = append(out, map[string]string{"slug": p.Slug, "title": p.Title})
 	}
 	writeJSON(w, http.StatusOK, out)

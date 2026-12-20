@@ -1,5 +1,6 @@
 export type Settings = { name: string; color: string; address: string; logoUrl?: string };
-export type Review = { id: string; name: string; body: string; stars: number };
+export type Review = { id: string; name: string; body: string; stars: number; createdAt?: string; masterName?: string };
+export type PublicMaster = { id: string; name: string; rating: number; reviews: number };
 export type SiteImage = { id: string; kind: string; label: string; url: string };
 export type NavItem = { label: string; href: string };
 export type FooterLink = { label: string; href: string };
@@ -56,4 +57,5 @@ export const BLOCK_TYPES: { type: string; label: string }[] = [
   { type: "contacts", label: "Контакты" },
   { type: "faq", label: "Вопросы" },
   { type: "services", label: "Услуги" },
+  { type: "masters", label: "Лучшие мастера" },
 ];
