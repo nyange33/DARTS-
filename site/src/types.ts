@@ -32,6 +32,7 @@ export type Order = {
   status: string;
   phrase?: string;
   photoUrl?: string;
+  photos?: { id?: string; url: string }[];
 };
 export type Message = { id: string; author: string; body: string; createdAt?: string; authorName?: string };
 export type SupportChat = {

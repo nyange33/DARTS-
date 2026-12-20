@@ -153,10 +153,16 @@ func (a *App) logoutToken(token string) error {
 }
 
 func (a *App) ListOrders(query, status, assignee string, limit, offset int) (store.ListResult, error) {
+	return a.ListOrdersSorted(query, status, assignee, "", "", limit, offset)
+}
+
+func (a *App) ListOrdersSorted(query, status, assignee, sort, dir string, limit, offset int) (store.ListResult, error) {
 	q := url.Values{}
 	q.Set("q", query)
 	q.Set("status", status)
 	q.Set("assignee", assignee)
+	q.Set("sort", sort)
+	q.Set("dir", dir)
 	q.Set("limit", strconv.Itoa(limit))
 	q.Set("offset", strconv.Itoa(offset))
 	var res store.ListResult
@@ -192,6 +198,30 @@ func (a *App) CreateOrder(in store.CreateInput, filename, contentBase64 string) 
 		return order, nil
 	}
 	return updated, nil
+}
+
+func (a *App) ListChats(query, assignee string, limit, offset int) (store.ListResult, error) {
+	q := url.Values{}
+	q.Set("q", query)
+	q.Set("assignee", assignee)
+	q.Set("limit", strconv.Itoa(limit))
+	q.Set("offset", strconv.Itoa(offset))
+	var res store.ListResult
+	err := a.call(http.MethodGet, "/api/shop/chats?"+q.Encode(), nil, &res)
+	if res.Orders == nil {
+		res.Orders = []store.Order{}
+	}
+	return res, err
+}
+
+func (a *App) MarkChatRead(id string) error {
+	return a.call(http.MethodPost, "/api/shop/orders/"+url.PathEscape(id)+"/read", map[string]any{}, nil)
+}
+
+func (a *App) DeleteOrderPhoto(id, photoID string) (store.Order, error) {
+	var order store.Order
+	err := a.call(http.MethodDelete, "/api/shop/orders/"+url.PathEscape(id)+"/photos/"+url.PathEscape(photoID), nil, &order)
+	return order, err
 }
 
 func (a *App) GetOrder(id string) (store.Order, error) {

@@ -17,10 +17,14 @@ type Order = {
   priceConfirmed: boolean;
   status: string;
   photoUrl?: string;
+  photos?: { id: string; url: string }[];
   assignedTo?: string;
   assigneeName?: string;
   createdAt: string;
   canUndo?: boolean;
+  lastBody?: string;
+  lastAt?: string;
+  unread?: number;
 };
 
 type Staff = { needsSetup: boolean; loggedIn: boolean; role: string; login: string; name: string; id: string };
@@ -36,9 +40,17 @@ const FLOW = ["Принят", "Диагностика", "В ремонте", "Г
 const STATUSES = [...FLOW, "Отменён"];
 const PALETTE = ["#2F6FED", "#0F766E", "#0E7490", "#B45309", "#7C3AED", "#667085"];
 const KITS = ["Без аксессуаров", "Зарядка", "Коробка", "Полный комплект"];
-const PAGE = 6;
+const PAGE = 20;
 const HISTORY_PAGE = 30;
 const CHAT_PAGE = 50;
+const TEMPLATES_KEY = "darts-reply-templates";
+const THEME_KEY = "darts-theme";
+const PAGE_KEY = "darts-page-size";
+const DEFAULT_TEMPLATES = [
+  "Здравствуйте! Диагностика займёт 1–2 рабочих дня.",
+  "Цена согласована, берём устройство в работу.",
+  "Устройство готово, можно забирать.",
+];
 const CHAT_FETCH = 100;
 const LIST_POLL_MS = 8000;
 const CHAT_POLL_MS = 4000;
@@ -77,6 +89,31 @@ function prettyPhone(raw?: string) {
   const ten = digits.length === 11 ? digits.slice(1) : digits;
   if (ten.length !== 10) return raw || "—";
   return `+7 (${ten.slice(0, 3)}) ${ten.slice(3, 6)}-${ten.slice(6, 8)}-${ten.slice(8)}`;
+}
+
+function maskPhone(raw: string) {
+  let digits = raw.replace(/\D/g, "");
+  if (digits.startsWith("8")) digits = "7" + digits.slice(1);
+  if (digits.startsWith("7")) digits = digits.slice(1);
+  digits = digits.slice(0, 10);
+  const a = digits.slice(0, 3);
+  const b = digits.slice(3, 6);
+  const c = digits.slice(6, 8);
+  const d = digits.slice(8, 10);
+  if (!digits) return "";
+  if (digits.length <= 3) return `+7 (${a}`;
+  if (digits.length <= 6) return `+7 (${a}) ${b}`;
+  if (digits.length <= 8) return `+7 (${a}) ${b}-${c}`;
+  return `+7 (${a}) ${b}-${c}-${d}`;
+}
+
+function readTheme() {
+  return localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light";
+}
+
+function applyTheme(theme: string) {
+  document.documentElement.dataset.theme = theme;
+  localStorage.setItem(THEME_KEY, theme);
 }
 
 function dateShort(iso: string) {
@@ -137,29 +174,38 @@ export default function App() {
   const [booting, setBooting] = useState(true);
   const [assignee, setAssignee] = useState("");
   const [workers, setWorkers] = useState<Worker[]>([]);
-  const listReq = useRef({ q: "", status: "", assignee: "", limit: PAGE, offset: 0 });
+  const [theme, setTheme] = useState(readTheme);
+  const [unreadTotal, setUnreadTotal] = useState(0);
+  const [toast, setToast] = useState("");
+  const listReq = useRef({ q: "", status: "", assignee: "", sort: "", dir: "", limit: PAGE, offset: 0 });
   const listGen = useRef(0);
+  const unreadSeen = useRef(0);
 
   useEffect(() => {
     document.documentElement.style.setProperty("--accent", settings.color || "#2F6FED");
   }, [settings.color]);
 
-  async function load(q: string, status: string, who: string, limit: number, offset: number, silent = false) {
+  useEffect(() => { applyTheme(theme); }, [theme]);
+
+  async function load(q: string, status: string, who: string, limit: number, offset: number, silent = false, sort = "", dir = "") {
     const gen = ++listGen.current;
-    listReq.current = { q, status, assignee: who, limit, offset };
+    listReq.current = { q, status, assignee: who, sort, dir, limit, offset };
     if (!silent) setError("");
     try {
-      const [list, st, origin] = await Promise.all([
-        api.ListOrders(q, status, who, limit, offset),
-        api.Settings(),
+      const [list, origin] = await Promise.all([
+        api.ListOrdersSorted(q, status, who, sort, dir, limit, offset),
         api.AssetBase(),
       ]);
       if (gen !== listGen.current) return;
       setOrders(list.orders || []);
       setMatched(list.matched || 0);
       setCounts(list.counts || { total: 0, inWork: 0, ready: 0, issued: 0 });
-      setSettings(st);
       setBase(origin);
+      try {
+        setSettings(await api.Settings());
+      } catch {
+        /* работник не читает настройки мастерской, оформление остаётся прежним */
+      }
     } catch (e) {
       if (gen === listGen.current && !silent) setError(textOf(e));
     } finally {
@@ -192,14 +238,66 @@ export default function App() {
     if (!session?.loggedIn) return;
     const timer = window.setInterval(() => {
       const c = listReq.current;
-      void loadRef.current(c.q, c.status, c.assignee, c.limit, c.offset, true);
+      void loadRef.current(c.q, c.status, c.assignee, c.limit, c.offset, true, c.sort, c.dir);
+      void api.ListChats("", session.role === "admin" ? "" : session.id, 50, 0).then((res) => {
+        const total = ((res.orders || []) as Order[]).reduce((sum, o) => sum + (o.unread || 0), 0);
+        setUnreadTotal(total);
+        if (total > unreadSeen.current) {
+          const added = total - unreadSeen.current;
+          setToast(added === 1 ? "Новое сообщение от клиента" : `Новых сообщений: ${added}`);
+          if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+            new Notification("DARTS", { body: "Новое сообщение в чате" });
+          }
+        }
+        unreadSeen.current = total;
+      }).catch(() => {});
     }, LIST_POLL_MS);
     return () => window.clearInterval(timer);
-  }, [session?.loggedIn]);
+  }, [session?.loggedIn, session?.role, session?.id]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(""), 4000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  useEffect(() => {
+    if (!session?.loggedIn) return;
+    if (typeof Notification !== "undefined" && Notification.permission === "default") {
+      void Notification.requestPermission();
+    }
+    function onKey(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      const typing = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable);
+      if ((e.key === "/" && !typing) || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k")) {
+        e.preventDefault();
+        setTab("orders");
+        setSelected(null);
+        window.setTimeout(() => document.querySelector<HTMLInputElement>(".search")?.focus(), 0);
+      }
+      if (!typing && (e.key === "n" || e.key === "N" || e.key === "т" || e.key === "Т")) {
+        e.preventDefault();
+        go("new");
+      }
+      if (e.key === "Escape") {
+        setSelected(null);
+        document.querySelectorAll(".filters.open").forEach((el) => el.classList.remove("open"));
+      }
+      if (!typing && e.key >= "1" && e.key <= "5") {
+        const tabs: Tab[] = ["orders", "chat", "new", "settings"];
+        const next = tabs[Number(e.key) - 1];
+        if (next === "settings" && session?.role !== "admin") return;
+        if (next) go(next);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [session?.loggedIn, session?.role]);
 
   function go(next: Tab) {
     setTab(next);
     setSelected(null);
+    setError("");
   }
 
   function openChat(order: Order) {
@@ -221,6 +319,9 @@ export default function App() {
       crumbs={crumbs(tab, selected)}
       role={session.role}
       userLabel={session.name || session.login || "Сотрудник"}
+      unread={unreadTotal}
+      theme={theme}
+      onTheme={setTheme}
       onLogout={async () => {
         await api.AdminLogout();
         setSession({ ...session, loggedIn: false, role: "", login: "", name: "", id: "" });
@@ -230,6 +331,7 @@ export default function App() {
       onTab={go}
     >
       {error && <p className="error">{error}</p>}
+      {toast && <p className="toast">{toast}</p>}
       {tab === "orders" && !selected && (
         <Orders
           loading={loading}
@@ -243,7 +345,7 @@ export default function App() {
           admin={isAdmin}
           selfId={session.id}
           onAssignee={(id) => { setAssignee(id); }}
-          onLoad={(status, limit, offset) => { void load(query, status, assignee, limit, offset); }}
+          onLoad={(status, limit, offset, sort, dir) => { void load(query, status, assignee, limit, offset, false, sort, dir); }}
           onOpen={setSelected}
           onCreate={() => go("new")}
         />
@@ -257,7 +359,7 @@ export default function App() {
           onChange={(order) => {
             setSelected(order);
             const c = listReq.current;
-            void load(c.q, c.status, c.assignee, c.limit, c.offset);
+            void load(c.q, c.status, c.assignee, c.limit, c.offset, false, c.sort, c.dir);
           }}
           onChat={() => openChat(selected)}
           onError={setError}
@@ -266,12 +368,12 @@ export default function App() {
           selfId={session.id}
         />
       )}
-      {tab === "new" && <Create admin={isAdmin} workers={workers} selfId={session.id} onBack={() => go("orders")} onCreated={(order) => { setSelected(order); setTab("orders"); const c = listReq.current; void load(c.q, c.status, c.assignee, c.limit, c.offset); }} onError={setError} />}
-      {tab === "chat" && <>
+      {tab === "new" && <Create admin={isAdmin} workers={workers} selfId={session.id} onBack={() => go("orders")} onCreated={(order) => { setSelected(order); setTab("orders"); const c = listReq.current; void load(c.q, c.status, c.assignee, c.limit, c.offset, false, c.sort, c.dir); }} onError={setError} />}
+      {tab === "chat" && <div className="chat-page">
         <ChatDesk selectedId={chatId} onSelect={setChatId} onError={setError} />
         <SupportDesk onError={setError} />
-      </>}
-      {tab === "settings" && isAdmin && <SettingsScreen settings={settings} base={base} workers={workers} onWorkers={setWorkers} onSaved={setSettings} onError={setError} onLogout={async () => { await api.AdminLogout(); setSession({ ...session, loggedIn: false, role: "", login: "", name: "", id: "" }); }} />}
+      </div>}
+      {tab === "settings" && isAdmin && <SettingsScreen settings={settings} base={base} workers={workers} theme={theme} onTheme={setTheme} onWorkers={setWorkers} onSaved={setSettings} onError={setError} onLogout={async () => { await api.AdminLogout(); setSession({ ...session, loggedIn: false, role: "", login: "", name: "", id: "" }); }} />}
     </Shell>
   );
 }
@@ -288,6 +390,9 @@ function Shell(props: {
   crumbs: string[];
   role: string;
   userLabel: string;
+  unread: number;
+  theme: string;
+  onTheme: (theme: string) => void;
   onLogout: () => Promise<void>;
   onTab: (tab: Tab) => void;
   children: ReactNode;
@@ -317,6 +422,7 @@ function Shell(props: {
             <button key={item.id} className={props.tab === item.id ? "active" : ""} onClick={() => props.onTab(item.id)}>
               {item.icon}
               {item.label}
+              {item.id === "chat" && props.unread > 0 && <em className="nav-badge">{props.unread}</em>}
               {props.tab === item.id && <span className="chev">›</span>}
             </button>
           ))}
@@ -340,6 +446,7 @@ function Shell(props: {
           <div className="today">
             <span>{props.userLabel}</span>
             <Calendar /> {todayLabel()}
+            <button className="btn ghost" type="button" onClick={() => props.onTheme(props.theme === "dark" ? "light" : "dark")}>{props.theme === "dark" ? "Светлая" : "Тёмная"}</button>
             <button className="btn ghost" type="button" onClick={() => { void props.onLogout(); }}>Выйти</button>
           </div>
         </header>
@@ -361,7 +468,7 @@ function Orders(props: {
   selfId: string;
   onAssignee: (id: string) => void;
   onQuery: (q: string) => void;
-  onLoad: (status: string, limit: number, offset: number) => void;
+  onLoad: (status: string, limit: number, offset: number, sort: string, dir: string) => void;
   onOpen: (o: Order) => void;
   onCreate: () => void;
 }) {
@@ -369,20 +476,48 @@ function Orders(props: {
   const [status, setStatus] = useState("");
   const [filters, setFilters] = useState(false);
   const [page, setPage] = useState(1);
-  const pageSize = view === "history" ? HISTORY_PAGE : PAGE;
+  const [sort, setSort] = useState("date");
+  const [dir, setDir] = useState("desc");
+  const [pageSizePref, setPageSizePref] = useState(() => Number(localStorage.getItem(PAGE_KEY)) === 50 ? 50 : 20);
+  const pageSize = view === "history" ? HISTORY_PAGE : pageSizePref;
   const filtered = props.orders;
   const pages = Math.max(1, Math.ceil(props.matched / pageSize));
   const slice = filtered;
   const shownFrom = filtered.length === 0 ? 0 : (page - 1) * pageSize + 1;
   const shownTo = (page - 1) * pageSize + filtered.length;
+  const filterBox = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    props.onLoad(status, pageSize, (page - 1) * pageSize);
-  }, [props.query, props.assignee, status, page, view]);
+    props.onLoad(status, pageSize, (page - 1) * pageSize, sort, dir);
+  }, [props.query, props.assignee, status, page, view, sort, dir, pageSize]);
 
   useEffect(() => {
     if (!props.loading && props.orders.length === 0 && page > 1) setPage(1);
   }, [props.loading, props.orders.length, page]);
+
+  useEffect(() => {
+    function close(e: MouseEvent) {
+      if (filterBox.current && !filterBox.current.contains(e.target as Node)) setFilters(false);
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setFilters(false);
+    }
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, []);
+
+  function toggleSort(next: string) {
+    setPage(1);
+    if (sort === next) setDir((v) => v === "asc" ? "desc" : "asc");
+    else {
+      setSort(next);
+      setDir(next === "date" ? "desc" : "asc");
+    }
+  }
 
   const groups = useMemo(() => {
     const map = new Map<string, Order[]>();
@@ -412,8 +547,8 @@ function Orders(props: {
       </div>
       <div className="toolbar">
         <div className="tabs">
-          <button className={view === "all" ? "on" : ""} onClick={() => { setPage(1); setView("all"); }}>Все заказы <em>{props.counts.total}</em></button>
-          <button className={view === "history" ? "on" : ""} onClick={() => { setPage(1); setView("history"); }}>История по дням</button>
+          <button className={view === "all" ? "on" : ""} onClick={() => { setPage(1); setView("all"); setFilters(false); }}>Все заказы <em>{props.counts.total}</em></button>
+          <button className={view === "history" ? "on" : ""} onClick={() => { setPage(1); setView("history"); setFilters(false); }}>История по дням</button>
         </div>
         <input className="search" placeholder="Поиск по заказам" value={props.query} onChange={(e) => { setPage(1); props.onQuery(e.target.value); }} />
         {props.admin && (
@@ -423,8 +558,12 @@ function Orders(props: {
             {props.workers.map((w) => <option key={w.id} value={w.id}>{w.name || w.login}</option>)}
           </select>
         )}
-        <div className="filters">
-          <button className="btn ghost" onClick={() => setFilters((v) => !v)}>Фильтры</button>
+        <select className="search page-size" value={pageSizePref} onChange={(e) => { const n = Number(e.target.value) === 50 ? 50 : 20; setPageSizePref(n); localStorage.setItem(PAGE_KEY, String(n)); setPage(1); }}>
+          <option value={20}>20 строк</option>
+          <option value={50}>50 строк</option>
+        </select>
+        <div className={filters ? "filters open" : "filters"} ref={filterBox}>
+          <button className="btn ghost" onClick={() => setFilters((v) => !v)}>Фильтры{status ? `: ${status}` : ""}</button>
           {filters && (
             <div className="menu">
               <button className={status === "" ? "on" : ""} onClick={() => { setPage(1); setStatus(""); setFilters(false); }}>Все статусы</button>
@@ -440,7 +579,13 @@ function Orders(props: {
           <table>
             <thead>
               <tr>
-                <th>№ заказа</th><th>Клиент</th><th>Устройство</th><th>Дата приёмки</th><th>Статус</th><th>Сумма</th><th />
+                <th onClick={() => toggleSort("number")}><button className="th-sort">№ заказа{sort === "number" ? (dir === "asc" ? " ↑" : " ↓") : ""}</button></th>
+                <th onClick={() => toggleSort("client")}><button className="th-sort">Клиент{sort === "client" ? (dir === "asc" ? " ↑" : " ↓") : ""}</button></th>
+                <th onClick={() => toggleSort("model")}><button className="th-sort">Устройство{sort === "model" ? (dir === "asc" ? " ↑" : " ↓") : ""}</button></th>
+                <th onClick={() => toggleSort("date")}><button className="th-sort">Дата приёмки{sort === "date" ? (dir === "asc" ? " ↑" : " ↓") : ""}</button></th>
+                <th onClick={() => toggleSort("status")}><button className="th-sort">Статус{sort === "status" ? (dir === "asc" ? " ↑" : " ↓") : ""}</button></th>
+                <th onClick={() => toggleSort("total")}><button className="th-sort">Сумма{sort === "total" ? (dir === "asc" ? " ↑" : " ↓") : ""}</button></th>
+                <th />
               </tr>
             </thead>
             <tbody>
@@ -518,14 +663,28 @@ function Create(props: { admin: boolean; workers: Worker[]; selfId: string; onBa
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState("");
   const [busy, setBusy] = useState(false);
+  const [bad, setBad] = useState<Record<string, boolean>>({});
   const total = Number(form.diagnosisAmount || 0) + Number(form.repairAmount || 0);
 
   function set<K extends keyof typeof form>(key: K, value: (typeof form)[K]) {
     setForm({ ...form, [key]: value });
+    setBad((prev) => ({ ...prev, [key]: false }));
   }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    const next: Record<string, boolean> = {};
+    if (!form.clientName.trim()) next.clientName = true;
+    if (form.phone.replace(/\D/g, "").length < 10) next.phone = true;
+    if (!form.model.trim()) next.model = true;
+    if (!form.fault.trim()) next.fault = true;
+    try { parseAmount(form.diagnosisAmount); } catch { next.diagnosisAmount = true; }
+    try { parseAmount(form.repairAmount); } catch { next.repairAmount = true; }
+    setBad(next);
+    if (Object.keys(next).length) {
+      props.onError("Заполните обязательные поля");
+      return;
+    }
     setBusy(true);
     props.onError("");
     try {
@@ -564,19 +723,19 @@ function Create(props: { admin: boolean; workers: Worker[]; selfId: string; onBa
         </div>
         <button className="link" onClick={props.onBack}>← К списку заказов</button>
       </div>
-      <form className="grid-2" onSubmit={submit}>
+      <form className="grid-2" onSubmit={submit} noValidate>
         <div className="stack">
           <section className="card">
             <div className="card-title"><Users /> <h2>Данные клиента</h2></div>
             <div className="fields">
-              <label className="field">Имя клиента <span className="req">*</span><input value={form.clientName} onChange={(e) => set("clientName", e.target.value)} required /></label>
-              <label className="field">Телефон <span className="req">*</span><input value={form.phone} placeholder="+7 (900) 123-45-67" onChange={(e) => set("phone", e.target.value)} required /></label>
+              <label className={bad.clientName ? "field invalid" : "field"}><span className="field-label">Имя клиента <span className="req">*</span></span><input value={form.clientName} onChange={(e) => set("clientName", e.target.value)} /></label>
+              <label className={bad.phone ? "field invalid" : "field"}><span className="field-label">Телефон <span className="req">*</span></span><input value={form.phone} placeholder="+7 (900) 123-45-67" onChange={(e) => set("phone", maskPhone(e.target.value))} /></label>
             </div>
           </section>
           <section className="card">
             <div className="card-title"><Phone /> <h2>Устройство</h2></div>
             <div className="fields three">
-              <label className="field">Модель <span className="req">*</span><input value={form.model} onChange={(e) => set("model", e.target.value)} required /></label>
+              <label className={bad.model ? "field invalid" : "field"}><span className="field-label">Модель <span className="req">*</span></span><input value={form.model} onChange={(e) => set("model", e.target.value)} /></label>
               <label className="field">Серийный номер<input value={form.serialNumber} onChange={(e) => set("serialNumber", e.target.value)} /></label>
               <label className="field">Комплектность
                 <select value={form.kit} onChange={(e) => set("kit", e.target.value)}>{KITS.map((k) => <option key={k}>{k}</option>)}</select>
@@ -599,16 +758,16 @@ function Create(props: { admin: boolean; workers: Worker[]; selfId: string; onBa
           </section>
           <section className="card">
             <div className="card-title"><Clipboard /> <h2>Диагностика и ремонт</h2></div>
-            <label className="field">Неисправность <span className="req">*</span>
-              <textarea rows={4} value={form.fault} onChange={(e) => set("fault", e.target.value)} required />
+            <label className={bad.fault ? "field invalid" : "field"}><span className="field-label">Неисправность <span className="req">*</span></span>
+              <textarea rows={4} value={form.fault} onChange={(e) => set("fault", e.target.value)} />
             </label>
           </section>
         </div>
         <div className="stack">
           <section className="card">
             <h2>Предварительная оценка</h2>
-            <label className="estimate">Диагностика<input type="number" min={0} value={form.diagnosisAmount} onChange={(e) => set("diagnosisAmount", e.target.value)} /></label>
-            <label className="estimate">Ремонт (оценка)<input type="number" min={0} value={form.repairAmount} onChange={(e) => set("repairAmount", e.target.value)} /></label>
+            <label className={bad.diagnosisAmount ? "field invalid" : "field"}><span className="field-label">Диагностика</span><input inputMode="numeric" value={form.diagnosisAmount} onChange={(e) => set("diagnosisAmount", e.target.value)} /></label>
+            <label className={bad.repairAmount ? "field invalid" : "field"}><span className="field-label">Ремонт (оценка)</span><input inputMode="numeric" value={form.repairAmount} onChange={(e) => set("repairAmount", e.target.value)} /></label>
             <div className="estimate total"><span>Ориентир</span><strong>{money(Number.isFinite(total) ? total : 0)}</strong></div>
             {props.admin && (
               <label className="field">Назначить
@@ -644,9 +803,13 @@ function Card(props: {
 }) {
   const [diag, setDiag] = useState(String(props.order.diagnosisAmount));
   const [repair, setRepair] = useState(String(props.order.repairAmount));
+  const [large, setLarge] = useState("");
+  const [undoLeft, setUndoLeft] = useState(0);
   const locked = props.order.status !== "Принят" && props.order.status !== "Диагностика";
   const amountsSame = diag.trim() === String(props.order.diagnosisAmount) && repair.trim() === String(props.order.repairAmount);
+  const dirty = !locked && !amountsSame;
   const saveDisabled = locked || (props.order.priceConfirmed && amountsSame);
+  const photos = props.order.photos?.length ? props.order.photos : (props.order.photoUrl ? [{ id: "", url: props.order.photoUrl }] : []);
 
   useEffect(() => {
     setDiag(String(props.order.diagnosisAmount));
@@ -657,7 +820,7 @@ function Card(props: {
     const timer = window.setInterval(async () => {
       try {
         const fresh = await api.GetOrder(props.order.id) as Order;
-        if (fresh.priceConfirmed !== props.order.priceConfirmed || fresh.status !== props.order.status || fresh.photoUrl !== props.order.photoUrl) {
+        if (fresh.priceConfirmed !== props.order.priceConfirmed || fresh.status !== props.order.status || fresh.photoUrl !== props.order.photoUrl || fresh.canUndo !== props.order.canUndo) {
           props.onChange(fresh);
         }
       } catch {
@@ -665,7 +828,38 @@ function Card(props: {
       }
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [props.order.id, props.order.priceConfirmed, props.order.status, props.order.photoUrl]);
+  }, [props.order.id, props.order.priceConfirmed, props.order.status, props.order.photoUrl, props.order.canUndo]);
+
+  useEffect(() => {
+    if (!props.order.canUndo) {
+      setUndoLeft(0);
+      return;
+    }
+    setUndoLeft(10);
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      const left = Math.max(0, 10 - Math.floor((Date.now() - started) / 1000));
+      setUndoLeft(left);
+      if (left === 0) window.clearInterval(timer);
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [props.order.id, props.order.status, props.order.canUndo]);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const timer = window.setTimeout(() => { void savePrice(true); }, 900);
+    return () => window.clearTimeout(timer);
+  }, [diag, repair, dirty, props.order.id]);
+
+  useEffect(() => {
+    function warn(e: BeforeUnloadEvent) {
+      if (!dirty) return;
+      e.preventDefault();
+      e.returnValue = "";
+    }
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
 
   async function run(action: () => Promise<Order>) {
     props.onError("");
@@ -676,23 +870,42 @@ function Card(props: {
     }
   }
 
-  async function savePrice() {
-    props.onError("");
+  async function savePrice(silent = false) {
+    if (!silent) props.onError("");
     let diagnosis: number;
     let repairAmount: number;
     try {
       diagnosis = parseAmount(diag);
       repairAmount = parseAmount(repair);
     } catch (e) {
-      props.onError(textOf(e));
+      if (!silent) props.onError(textOf(e));
       return;
     }
     const changed = diagnosis !== props.order.diagnosisAmount || repairAmount !== props.order.repairAmount;
-    if (props.order.priceConfirmed && changed) {
+    if (!changed) return;
+    if (props.order.priceConfirmed && changed && !silent) {
       const ok = window.confirm("Сумма изменилась. Клиент подтверждал другую цену, подтверждение будет сброшено. Сохранить?");
       if (!ok) return;
     }
+    if (props.order.priceConfirmed && changed && silent) return;
     await run(() => api.SetPrice(props.order.id, diagnosis, repairAmount));
+  }
+
+  function leave() {
+    if (dirty && !window.confirm("Сумма ещё не сохранена. Уйти со страницы?")) return;
+    props.onBack();
+  }
+
+  function changeStatus(st: string) {
+    if (props.order.status === st) return;
+    const from = FLOW.indexOf(props.order.status);
+    const to = FLOW.indexOf(st);
+    if (st !== "Отменён" && from >= 0 && to >= 0 && to < from) {
+      props.onError("Назад можно только кнопкой «Отменить» сразу после смены статуса");
+      return;
+    }
+    if (!window.confirm(`Поставить статус «${st}»?`)) return;
+    void run(() => api.SetStatus(props.order.id, st));
   }
 
   return (
@@ -704,54 +917,73 @@ function Card(props: {
           <em>{props.order.model}</em>
           {props.order.assigneeName && <em>{props.order.assigneeName}</em>}
         </div>
+        <button className="btn ghost" type="button" onClick={() => window.print()}>Печать квитанции</button>
       </div>
       {props.admin && (
-        <form key={props.order.assignedTo || props.order.id} className="row" style={{ margin: "8px 0 12px" }} onSubmit={async (e) => {
+        <form key={props.order.assignedTo || props.order.id} className="row no-print" style={{ margin: "8px 0 12px" }} onSubmit={async (e) => {
           e.preventDefault();
           const data = new FormData(e.currentTarget);
           const userId = String(data.get("userId") || "");
           if (!userId) return;
           await run(() => api.AssignOrder(props.order.id, userId));
         }}>
-          <select name="userId" defaultValue={props.order.assignedTo || props.selfId}>
+          <select className="search" name="userId" defaultValue={props.order.assignedTo || props.selfId}>
             <option value={props.selfId}>Администратор</option>
             {props.workers.map((w) => <option key={w.id} value={w.id}>{w.name || w.login}</option>)}
           </select>
           <button className="btn ghost">Переназначить</button>
         </form>
       )}
-      <button className="link" onClick={props.onBack}>← К списку заказов</button>
-      <div className="steps">
+      <button className="link no-print" onClick={leave}>← К списку заказов</button>
+      <div className="steps no-print">
         {FLOW.map((st) => (
-          <button key={st} className={props.order.status === st ? "on" : ""} onClick={() => {
-            if (props.order.status !== st && (st === "Готов" || st === "Выдан") && !window.confirm(`Поставить статус «${st}»?`)) return;
-            void run(() => api.SetStatus(props.order.id, st));
-          }}>{st}</button>
+          <button key={st} className={props.order.status === st ? "on" : ""} onClick={() => changeStatus(st)}>{st}</button>
         ))}
-        <button className={props.order.status === "Отменён" ? "on" : "cancel"} onClick={() => {
-          if (props.order.status !== "Отменён" && !window.confirm("Отменить заказ?")) return;
-          void run(() => api.SetStatus(props.order.id, "Отменён"));
-        }}>Отменён</button>
-        {props.order.canUndo && (
-          <button className="link" onClick={() => run(() => UndoStatus(props.order.id) as Promise<Order>)}>Отменить шаг</button>
+        <button className={props.order.status === "Отменён" ? "on" : "cancel"} onClick={() => changeStatus("Отменён")}>Отменён</button>
+        {props.order.canUndo && undoLeft > 0 && (
+          <button className="btn ghost" onClick={() => run(() => UndoStatus(props.order.id) as Promise<Order>)}>Отменить · {undoLeft} с</button>
         )}
+      </div>
+      <div className="print-receipt">
+        <h2>Квитанция #{props.order.number}</h2>
+        <p>{props.order.clientName} · {prettyPhone(props.order.phone)}</p>
+        <p>{props.order.model} · {props.order.fault}</p>
+        <p>Статус: {props.order.status}</p>
+        <p>Ориентир: {money(props.order.total)}</p>
+        {props.address && <p>Забрать: {props.address}</p>}
       </div>
       <div className="grid-2">
         <section className="card">
-          {props.order.photoUrl ? <img className="photo wide" src={props.base + props.order.photoUrl} alt="Устройство" /> : <p className="empty">Фото устройства пока нет</p>}
           <h2>Фото устройства</h2>
-          <label className="link">Заменить фото
-            <input hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={async (e) => {
-              const file = e.target.files?.[0];
-              if (!file) return;
-              try {
-                checkImage(file);
-                props.onChange(await api.UploadOrderPhoto(props.order.id, file.name, await fileToBase64(file)));
-              } catch (err) {
-                props.onError(textOf(err));
-              }
-            }} />
-          </label>
+          {photos.length === 0 ? <p className="empty">Снимков пока нет</p> : (
+            <div className="photo-grid">
+              {photos.map((photo) => (
+                <button key={photo.id || photo.url} type="button" className="photo-btn" onClick={() => setLarge(props.base + photo.url)}>
+                  <img className="photo wide" src={props.base + photo.url} alt="Устройство" />
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="row no-print">
+            <label className="btn ghost">{photos.length ? "Добавить фото" : "Загрузить фото"}
+              <input hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={async (e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                try {
+                  checkImage(file);
+                  props.onChange(await api.UploadOrderPhoto(props.order.id, file.name, await fileToBase64(file)));
+                } catch (err) {
+                  props.onError(textOf(err));
+                }
+              }} />
+            </label>
+            {photos.filter((p) => p.id).map((photo) => (
+              <button key={photo.id} className="btn ghost" type="button" onClick={async () => {
+                try { props.onChange(await api.DeleteOrderPhoto(props.order.id, photo.id)); }
+                catch (err) { props.onError(textOf(err)); }
+              }}>Убрать фото</button>
+            ))}
+          </div>
           <table className="meta">
             <tbody>
               <tr><td>Телефон</td><td>{prettyPhone(props.order.phone)}</td></tr>
@@ -764,22 +996,28 @@ function Card(props: {
         </section>
         <section className="card">
           <h2>Цена</h2>
-          <label className="estimate">Диагностика<input type="number" min={0} value={diag} disabled={locked} onChange={(e) => setDiag(e.target.value)} /></label>
-          <label className="estimate">Ремонт<input type="number" min={0} value={repair} disabled={locked} onChange={(e) => setRepair(e.target.value)} /></label>
+          <label className="field"><span className="field-label">Диагностика</span><input inputMode="numeric" value={diag} disabled={locked} onChange={(e) => setDiag(e.target.value)} /></label>
+          <label className="field"><span className="field-label">Ремонт (оценка)</span><input inputMode="numeric" value={repair} disabled={locked} onChange={(e) => setRepair(e.target.value)} /></label>
           <div className="estimate total"><span>Ориентир</span><strong>{money(Number(diag || 0) + Number(repair || 0))}</strong></div>
           <p className={props.order.priceConfirmed ? "ok" : "hint"}>
             {props.order.priceConfirmed ? "Цена подтверждена" : "Клиент ещё не подтвердил цену"}
           </p>
-          <div className="row">
+          {dirty && <p className="hint">Сумма сохраняется сама. Если цена уже подтверждена, нажмите «Сохранить сумму».</p>}
+          <div className="row no-print">
             <button className="btn ghost" disabled={saveDisabled} onClick={() => { void savePrice(); }}>Сохранить сумму</button>
-            {props.order.status === "Диагностика" && !props.order.priceConfirmed && (
+            {(props.order.status === "Диагностика" || props.order.status === "В ремонте") && !props.order.priceConfirmed && (
               <button className="btn ghost" onClick={() => run(() => api.ConfirmInPerson(props.order.id))}>Подтвердил на месте</button>
             )}
           </div>
-          <button className="btn" style={{ width: "100%", justifyContent: "center", marginTop: 12 }} onClick={props.onChat}>Написать клиенту</button>
+          <button className="btn no-print" style={{ width: "100%", justifyContent: "center", marginTop: 12 }} onClick={props.onChat}>Написать клиенту</button>
           {props.address && <p>Забрать: {props.address}</p>}
         </section>
       </div>
+      {large && (
+        <div className="lightbox" onClick={() => setLarge("")}>
+          <img src={large} alt="Устройство" />
+        </div>
+      )}
     </>
   );
 }
@@ -793,6 +1031,14 @@ function ChatDesk(props: { selectedId: string; onSelect: (id: string) => void; o
   const [find, setFind] = useState("");
   const [needle, setNeedle] = useState("");
   const [ready, setReady] = useState(false);
+  const [templates] = useState<string[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(TEMPLATES_KEY) || "null");
+      return Array.isArray(saved) && saved.length ? saved : DEFAULT_TEMPLATES;
+    } catch {
+      return DEFAULT_TEMPLATES;
+    }
+  });
   const dialogsRef = useRef<Order[]>([]);
   const chatGen = useRef(0);
   const needleRef = useRef("");
@@ -819,7 +1065,7 @@ function ChatDesk(props: { selectedId: string; onSelect: (id: string) => void; o
       try {
         const jobs = [];
         for (let offset = 0; offset < count; offset += CHAT_FETCH) {
-          jobs.push(api.ListOrders(needle, "", "", Math.min(CHAT_FETCH, count - offset), offset));
+          jobs.push(api.ListChats(needle, "", Math.min(CHAT_FETCH, count - offset), offset));
         }
         const results = await Promise.all(jobs);
         if (stop || gen !== chatGen.current) return;
@@ -844,7 +1090,7 @@ function ChatDesk(props: { selectedId: string; onSelect: (id: string) => void; o
     refresh(CHAT_PAGE).catch((e) => { if (!stop) props.onError(textOf(e)); }).finally(() => { if (!stop) setReady(true); });
     const timer = window.setInterval(() => {
       refresh(Math.max(dialogsRef.current.length, CHAT_PAGE)).catch(() => {});
-    }, LIST_POLL_MS);
+    }, CHAT_POLL_MS);
     return () => {
       stop = true;
       chatGen.current += 1;
@@ -875,6 +1121,7 @@ function ChatDesk(props: { selectedId: string; onSelect: (id: string) => void; o
       });
     };
     tick().catch((e) => { if (!stop) props.onError(textOf(e)); });
+    void api.MarkChatRead(id).catch(() => {});
     const timer = window.setInterval(() => { tick().catch(() => {}); }, CHAT_POLL_MS);
     return () => { stop = true; window.clearInterval(timer); };
   }, [id]);
@@ -882,7 +1129,7 @@ function ChatDesk(props: { selectedId: string; onSelect: (id: string) => void; o
   async function more() {
     const q = needleRef.current;
     const offset = dialogsRef.current.length;
-    const res = await api.ListOrders(q, "", "", CHAT_PAGE, offset);
+    const res = await api.ListChats(q, "", CHAT_PAGE, offset);
     if (q !== needleRef.current) return;
     chatGen.current += 1;
     const seen = new Set(dialogsRef.current.map((o) => o.id));
@@ -913,8 +1160,12 @@ function ChatDesk(props: { selectedId: string; onSelect: (id: string) => void; o
               )}
               {dialogs.map((o) => (
                 <button key={o.id} className={o.id === id ? "dialog on" : "dialog"} onClick={() => props.onSelect(o.id)}>
-                  <strong>{o.clientName}</strong>
-                  <small>#{o.number} · {o.model}</small>
+                  <span className="dialog-top">
+                    <strong>{o.clientName}</strong>
+                    {o.lastAt && <em>{clock(o.lastAt)}</em>}
+                    {(o.unread || 0) > 0 && <b className="unread">{o.unread}</b>}
+                  </span>
+                  <small>{o.lastBody || `#${o.number} · ${o.model}`}</small>
                 </button>
               ))}
             </div>
@@ -943,6 +1194,11 @@ function ChatDesk(props: { selectedId: string; onSelect: (id: string) => void; o
                 );
               })}
             </div>
+            <div className="templates">
+              {templates.map((item) => (
+                <button key={item} type="button" className="btn ghost" onClick={() => setText(item)}>{item}</button>
+              ))}
+            </div>
             <form className="composer" onSubmit={async (e) => {
               e.preventDefault();
               if (!id || !text.trim()) return;
@@ -950,11 +1206,17 @@ function ChatDesk(props: { selectedId: string; onSelect: (id: string) => void; o
                 await api.PostMessage(id, text);
                 setText("");
                 setMessages((await api.Messages(id)) || []);
+                void api.MarkChatRead(id);
               } catch (err) {
                 props.onError(textOf(err));
               }
             }}>
-              <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Напишите сообщение..." />
+              <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Напишите сообщение..." onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                  e.preventDefault();
+                  e.currentTarget.form?.requestSubmit();
+                }
+              }} />
               <button className="btn">Отправить</button>
             </form>
           </section>
@@ -991,10 +1253,10 @@ function SupportDesk(props: { onError: (s: string) => void }) {
   }, [id]);
 
   return (
-    <section className="card" style={{ marginTop: 16 }}>
-      <div className="card-title"><h2>Чаты с сайта</h2></div>
+    <details className="card support-desk">
+      <summary className="card-title"><h2>Чаты с сайта</h2></summary>
       <p className="lead">Сообщения с сайта без заказа и чаты поддержки. Работник видит только свои.</p>
-      <div className="chat-desk">
+      <div className="support-grid">
         <div className="dialog-list">
           {chats.length === 0 && <p className="empty">Пока нет чатов с сайта</p>}
           {chats.map((c) => (
@@ -1024,16 +1286,21 @@ function SupportDesk(props: { onError: (s: string) => void }) {
               props.onError(textOf(err));
             }
           }}>
-            <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Ответ в чат сайта" />
+            <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Ответ в чат сайта" onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault();
+                e.currentTarget.form?.requestSubmit();
+              }
+            }} />
             <button className="btn">Отправить</button>
           </form>
         </div>
       </div>
-    </section>
+    </details>
   );
 }
 
-function SettingsScreen(props: { settings: Settings; base: string; workers: Worker[]; onWorkers: (list: Worker[]) => void; onSaved: (s: Settings) => void; onError: (s: string) => void; onLogout: () => Promise<void> }) {
+function SettingsScreen(props: { settings: Settings; base: string; workers: Worker[]; theme: string; onTheme: (theme: string) => void; onWorkers: (list: Worker[]) => void; onSaved: (s: Settings) => void; onError: (s: string) => void; onLogout: () => Promise<void> }) {
   const [serverURL, setServerURL] = useState("");
   useEffect(() => {
     api.ServerURL().then(setServerURL).catch((e) => props.onError(textOf(e)));
@@ -1041,7 +1308,7 @@ function SettingsScreen(props: { settings: Settings; base: string; workers: Work
   return <SettingsPanel {...props} serverURL={serverURL} />;
 }
 
-function SettingsPanel(props: { settings: Settings; base: string; serverURL: string; workers: Worker[]; onWorkers: (list: Worker[]) => void; onSaved: (s: Settings) => void; onError: (s: string) => void; onLogout: () => Promise<void> }) {
+function SettingsPanel(props: { settings: Settings; base: string; serverURL: string; workers: Worker[]; theme: string; onTheme: (theme: string) => void; onWorkers: (list: Worker[]) => void; onSaved: (s: Settings) => void; onError: (s: string) => void; onLogout: () => Promise<void> }) {
   const [part, setPart] = useState<"look" | "images" | "reviews" | "address" | "staff">("look");
   const [name, setName] = useState(props.settings.name);
   const [color, setColor] = useState(props.settings.color);
@@ -1097,13 +1364,34 @@ function SettingsPanel(props: { settings: Settings; base: string; serverURL: str
                 try { props.onSaved(await api.ResetLogo()); } catch (err) { props.onError(textOf(err)); }
               }}>Вернуть знак DARTS</button>
             </div>
+            <label className="field">Тема окна
+              <select value={props.theme} onChange={(e) => props.onTheme(e.target.value)}>
+                <option value="light">Светлая</option>
+                <option value="dark">Тёмная</option>
+              </select>
+            </label>
             <button className="btn">Сохранить</button>
           </section>
           <section className="card">
             <h2>Как будет на сайте</h2>
-            <div className="preview-site" style={{ background: color }}>Кнопка «Подтвердить цену»</div>
+            <div className="site-preview">
+              <div className="site-preview-top" style={{ borderColor: color }}>
+                <span className="mark" style={{ background: color }}>{(name || "D").slice(0, 1)}</span>
+                <strong>{name || "DARTS"}</strong>
+                <span className="muted">Главная · О нас · Прайс</span>
+              </div>
+              <div className="site-preview-hero" style={{ background: color }}>
+                <strong>Ремонт телефонов и ноутбуков</strong>
+                <p>Страница собрана из блоков редактора: баннер, услуги, контакты.</p>
+                <span className="btn" style={{ background: "#fff", color }}>Проверить заказ</span>
+              </div>
+              <p className="lead">{address || "Адрес ещё не указан"}</p>
+            </div>
             <p className="lead">Страницы, меню и подвал меняются в редакторе сайта.</p>
-            <a className="btn" href={(props.serverURL || "http://127.0.0.1:8741") + "/admin"} target="_blank" rel="noreferrer">Открыть редактор сайта</a>
+            <div className="row">
+              <a className="btn" href={(props.serverURL || "http://127.0.0.1:8741") + "/admin"} target="_blank" rel="noreferrer">Открыть редактор сайта</a>
+              <a className="btn ghost" href={props.serverURL || "http://127.0.0.1:8741"} target="_blank" rel="noreferrer">Открыть сайт</a>
+            </div>
           </section>
         </form>
       )}

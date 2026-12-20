@@ -102,7 +102,12 @@ export default function App() {
               </section>
             )}
             {path === "/" && chrome && (
-              <p className="lead">{settings.address || "Адрес ещё не указан"} · {chrome.hours} · {chrome.phone}</p>
+              <section className="block card home-contacts">
+                <h2>Как нас найти</h2>
+                <p><strong>Адрес:</strong> {settings.address || "Адрес ещё не указан"}</p>
+                <p><strong>Часы работы:</strong> {chrome.hours || "Часы работы уточняйте по телефону"}</p>
+                {chrome.phone && <p><strong>Телефон:</strong> {chrome.phone}</p>}
+              </section>
             )}
           </>
         )}
