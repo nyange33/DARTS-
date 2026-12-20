@@ -30,6 +30,8 @@ type Config struct {
 	Env            string
 	ServerURL      string
 	AdminPassword  string
+	CompanyName    string
+	CompanyAddress string
 }
 
 func Load() Config {
@@ -105,13 +107,13 @@ func find() string {
 }
 
 func parse(path string) map[string]string {
-	f, err := os.Open(path)
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
-	defer f.Close()
+	text := decodeConfigBytes(raw)
 	out := map[string]string{}
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(strings.NewReader(text))
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -126,11 +128,59 @@ func parse(path string) map[string]string {
 	return out
 }
 
+// Path — файл config.env: переменная DARTS_CONFIG, иначе рядом с программой, иначе в каталоге запуска.
+func Path() string {
+	if path := find(); path != "" {
+		return path
+	}
+	if exe, err := os.Executable(); err == nil {
+		return filepath.Join(filepath.Dir(exe), "config.env")
+	}
+	return "config.env"
+}
+
+// LocalServerURL — окно ходит на этот же компьютер, значит нужна местная база.
+func LocalServerURL(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return true
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return true
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "" || host == "127.0.0.1" || host == "localhost" || host == "::1"
+}
+
+// BannerReason — короткая причина для красной полосы. Пароля в тексте нет.
+func BannerReason(err error, cfg Config) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.TrimSpace(err.Error())
+	if msg != "" && !looksLikeDriver(msg) {
+		return redactSecrets(msg, cfg)
+	}
+	return fmt.Sprintf("нет связи с %s, порт %s", cfg.Host, cfg.Port)
+}
+
+func looksLikeDriver(msg string) bool {
+	low := strings.ToLower(msg)
+	for _, part := range []string{"password=", "postgres://", "failed to connect", "dial tcp", "connection refused", "sqlstate"} {
+		if strings.Contains(low, part) {
+			return true
+		}
+	}
+	return false
+}
+
 func environ() map[string]string {
 	keys := []string{
 		"DATABASE_URL", "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB",
 		"DB_HOST", "DB_PORT", "ADDR", "PORT", "DATA_DIR", "TRUSTED_PROXIES",
 		"DARTS_ENV", "SERVER_URL", "DARTS_ADMIN_PASSWORD",
+		"COMPANY_NAME", "COMPANY_ADDRESS",
 	}
 	out := map[string]string{}
 	for _, key := range keys {
@@ -159,6 +209,8 @@ func apply(vals map[string]string, cfg *Config) {
 	set("DARTS_ENV", &cfg.Env)
 	set("SERVER_URL", &cfg.ServerURL)
 	set("DARTS_ADMIN_PASSWORD", &cfg.AdminPassword)
+	set("COMPANY_NAME", &cfg.CompanyName)
+	set("COMPANY_ADDRESS", &cfg.CompanyAddress)
 	if cfg.Addr == "" || (vals["PORT"] != "" && vals["ADDR"] == "") {
 		if port := vals["PORT"]; port != "" {
 			cfg.Addr = "0.0.0.0:" + port

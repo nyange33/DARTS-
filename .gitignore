@@ -6,5 +6,7 @@ deploy/backups/
 config.env
 desktop/build/
 *.exe
-!desktop/installer/DARTS-Setup.exe
+desktop/installer/potok.exe
+desktop/installer/DARTS-Setup.zip
+desktop/installer/dist/
 .DS_Store

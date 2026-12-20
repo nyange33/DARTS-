@@ -7,7 +7,7 @@ import (
 )
 
 func (s *Server) listWorkers(w http.ResponseWriter, r *http.Request) {
-	list, err := s.Store.ListWorkers(r.Context())
+	list, err := s.db().ListWorkers(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -28,7 +28,7 @@ func (s *Server) createWorker(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "этот пароль — известная заглушка"})
 		return
 	}
-	user, err := s.Store.CreateWorker(r.Context(), body.Login, body.Name, body.Password)
+	user, err := s.db().CreateWorker(r.Context(), body.Login, body.Name, body.Password)
 	if err != nil {
 		writePasswordErr(w, err)
 		return
@@ -45,7 +45,7 @@ func (s *Server) updateWorker(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	user, err := s.Store.UpdateWorker(r.Context(), r.PathValue("id"), body.Login, body.Name, body.Blocked)
+	user, err := s.db().UpdateWorker(r.Context(), r.PathValue("id"), body.Login, body.Name, body.Blocked)
 	if err != nil {
 		writePasswordErr(w, err)
 		return
@@ -64,7 +64,7 @@ func (s *Server) resetWorkerPassword(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "этот пароль — известная заглушка"})
 		return
 	}
-	if err := s.Store.ResetWorkerPassword(r.Context(), r.PathValue("id"), body.Password); err != nil {
+	if err := s.db().ResetWorkerPassword(r.Context(), r.PathValue("id"), body.Password); err != nil {
 		writePasswordErr(w, err)
 		return
 	}
@@ -72,7 +72,7 @@ func (s *Server) resetWorkerPassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteWorker(w http.ResponseWriter, r *http.Request) {
-	if err := s.Store.DeleteWorker(r.Context(), r.PathValue("id")); err != nil {
+	if err := s.db().DeleteWorker(r.Context(), r.PathValue("id")); err != nil {
 		writeErr(w, err)
 		return
 	}

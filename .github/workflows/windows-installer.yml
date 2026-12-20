@@ -1,0 +1,75 @@
+name: Windows installer
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22.2"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install NSIS
+        run: choco install nsis -y --no-progress
+
+      - name: Add NSIS to PATH
+        shell: bash
+        run: echo "C:\Program Files (x86)\NSIS" >> "$GITHUB_PATH"
+
+      - name: Install Wails
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.2
+
+      - name: Build client site
+        run: |
+          npm install --prefix site
+          npm run build --prefix site
+
+      - name: Build desktop window
+        working-directory: desktop
+        run: wails build -platform windows/amd64 -tags production -ldflags "-H windowsgui -s -w"
+
+      - name: Build installer
+        shell: bash
+        working-directory: desktop
+        run: |
+          cp build/bin/potok.exe installer/potok.exe
+          cd installer
+          makensis -INPUTCHARSET UTF8 potok.nsi
+          rm -f potok.exe
+
+      - name: Pack zip
+        shell: pwsh
+        working-directory: desktop/installer
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item DARTS-Setup.exe dist/
+          Copy-Item Прочитай.txt dist/
+          if (Test-Path DARTS-Setup.zip) { Remove-Item DARTS-Setup.zip }
+          Compress-Archive -Path dist/DARTS-Setup.exe, dist/Прочитай.txt -DestinationPath DARTS-Setup.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DARTS-Setup
+          path: desktop/installer/DARTS-Setup.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: desktop/installer/DARTS-Setup.zip
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}

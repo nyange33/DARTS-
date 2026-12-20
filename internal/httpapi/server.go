@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -31,15 +32,30 @@ type Server struct {
 	Production      bool
 	keyMu           sync.Mutex
 	macSecret       []byte
+	dbMu            sync.RWMutex
+}
+
+func (s *Server) db() *Store {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+	return s.Store
+}
+
+// AttachStore подменяет базу после повторного подключения без перезапуска.
+func (s *Server) AttachStore(st *Store) {
+	s.dbMu.Lock()
+	s.Store = st
+	s.dbMu.Unlock()
+	s.keyMu.Lock()
+	s.macSecret = nil
+	s.keyMu.Unlock()
 }
 
 type Store = store.Store
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-	})
+	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/public/settings", s.publicSettings)
 	mux.HandleFunc("GET /api/public/reviews", s.publicReviews)
 	mux.HandleFunc("GET /api/public/masters", s.publicMasters)
@@ -115,7 +131,36 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /uploads", s.serveUpload)
 	mux.HandleFunc("GET /uploads/", s.serveUpload)
-	return guardWrites(mux)
+	return guardWrites(s.requireDB(mux))
+}
+
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	st := s.db()
+	if st == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "down", "db": "down"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := st.Ping(ctx); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "down", "db": "down"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "db": "ok"})
+}
+
+func (s *Server) requireDB(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/health" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if s.db() == nil && strings.HasPrefix(r.URL.Path, "/api/") {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "база данных не подключена"})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func guardWrites(next http.Handler) http.Handler {
@@ -134,7 +179,7 @@ func guardWrites(next http.Handler) http.Handler {
 }
 
 func (s *Server) publicSettings(w http.ResponseWriter, r *http.Request) {
-	st, err := s.Store.Settings(r.Context())
+	st, err := s.db().Settings(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -143,7 +188,7 @@ func (s *Server) publicSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) publicReviews(w http.ResponseWriter, r *http.Request) {
-	list, err := s.Store.PublicReviews(r.Context())
+	list, err := s.db().PublicReviews(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -152,7 +197,7 @@ func (s *Server) publicReviews(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) publicMasters(w http.ResponseWriter, r *http.Request) {
-	list, err := s.Store.PublicMasters(r.Context())
+	list, err := s.db().PublicMasters(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -161,7 +206,7 @@ func (s *Server) publicMasters(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) publicImages(w http.ResponseWriter, r *http.Request) {
-	list, err := s.Store.Images(r.Context())
+	list, err := s.db().Images(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -184,7 +229,7 @@ func (s *Server) byPhone(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"orders": []store.Order{}, "error": "Заказов с этим телефоном нет"})
 		return
 	}
-	list, err := s.Store.OrdersByPhone(r.Context(), digits)
+	list, err := s.db().OrdersByPhone(r.Context(), digits)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -210,7 +255,7 @@ func (s *Server) byNumber(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	o, err := s.Store.OrderByNumber(r.Context(), body.Number, false)
+	o, err := s.db().OrderByNumber(r.Context(), body.Number, false)
 	if errors.Is(err, store.ErrNotFound) || errors.As(err, &store.InputError{}) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Заказ не найден"})
 		return
@@ -238,7 +283,7 @@ func (s *Server) clientOrders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if sess.Phone != "" {
-		list, err := s.Store.OrdersByPhone(r.Context(), sess.Phone)
+		list, err := s.db().OrdersByPhone(r.Context(), sess.Phone)
 		if err != nil {
 			writeErr(w, err)
 			return
@@ -246,7 +291,7 @@ func (s *Server) clientOrders(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"orders": list})
 		return
 	}
-	o, err := s.Store.OrderByID(r.Context(), sess.OrderID, false)
+	o, err := s.db().OrderByID(r.Context(), sess.OrderID, false)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -258,7 +303,7 @@ func (s *Server) clientGet(w http.ResponseWriter, r *http.Request) {
 	if !s.allowClient(w, r) {
 		return
 	}
-	o, err := s.Store.OrderByID(r.Context(), r.PathValue("id"), false)
+	o, err := s.db().OrderByID(r.Context(), r.PathValue("id"), false)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -274,7 +319,7 @@ func (s *Server) confirm(w http.ResponseWriter, r *http.Request) {
 	} else if !s.allowClient(w, r) {
 		return
 	}
-	o, err := s.Store.ConfirmPrice(r.Context(), r.PathValue("id"))
+	o, err := s.db().ConfirmPrice(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -292,7 +337,7 @@ func (s *Server) reject(w http.ResponseWriter, r *http.Request) {
 	if !s.allowClient(w, r) {
 		return
 	}
-	o, err := s.Store.Reject(r.Context(), r.PathValue("id"))
+	o, err := s.db().Reject(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -319,11 +364,11 @@ func (s *Server) staffMessages(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) messages(w http.ResponseWriter, r *http.Request, staff bool) {
-	if _, err := s.Store.OrderByID(r.Context(), r.PathValue("id"), staff); err != nil {
+	if _, err := s.db().OrderByID(r.Context(), r.PathValue("id"), staff); err != nil {
 		writeErr(w, err)
 		return
 	}
-	list, err := s.Store.Messages(r.Context(), r.PathValue("id"))
+	list, err := s.db().Messages(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -352,7 +397,7 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request, author stri
 	if !readJSON(w, r, &body) {
 		return
 	}
-	m, err := s.Store.AddMessage(r.Context(), r.PathValue("id"), author, body.Body)
+	m, err := s.db().AddMessage(r.Context(), r.PathValue("id"), author, body.Body)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -369,7 +414,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	if account.Role != auth.RoleAdmin {
 		assignee = account.ID
 	}
-	res, err := s.Store.ListSorted(r.Context(), q.Get("q"), q.Get("status"), assignee, q.Get("sort"), q.Get("dir"), limit, offset)
+	res, err := s.db().ListSorted(r.Context(), q.Get("q"), q.Get("status"), assignee, q.Get("sort"), q.Get("dir"), limit, offset)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -386,7 +431,7 @@ func (s *Server) listChats(w http.ResponseWriter, r *http.Request) {
 	if account.Role != auth.RoleAdmin {
 		assignee = account.ID
 	}
-	res, err := s.Store.ListChats(r.Context(), q.Get("q"), assignee, limit, offset)
+	res, err := s.db().ListChats(r.Context(), q.Get("q"), assignee, limit, offset)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -398,7 +443,7 @@ func (s *Server) markRead(w http.ResponseWriter, r *http.Request) {
 	if !s.allowOrder(w, r) {
 		return
 	}
-	if err := s.Store.MarkChatRead(r.Context(), r.PathValue("id")); err != nil {
+	if err := s.db().MarkChatRead(r.Context(), r.PathValue("id")); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -414,7 +459,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	if account.Role != auth.RoleAdmin {
 		body.AssignedTo = account.ID
 	}
-	o, err := s.Store.CreateOrder(r.Context(), body)
+	o, err := s.db().CreateOrder(r.Context(), body)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -426,7 +471,7 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request) {
 	if !s.allowOrder(w, r) {
 		return
 	}
-	o, err := s.Store.OrderByID(r.Context(), r.PathValue("id"), true)
+	o, err := s.db().OrderByID(r.Context(), r.PathValue("id"), true)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -444,7 +489,7 @@ func (s *Server) setStatus(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	o, err := s.Store.SetStatus(r.Context(), r.PathValue("id"), body.Status)
+	o, err := s.db().SetStatus(r.Context(), r.PathValue("id"), body.Status)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -456,7 +501,7 @@ func (s *Server) undoStatus(w http.ResponseWriter, r *http.Request) {
 	if !s.allowOrder(w, r) {
 		return
 	}
-	o, err := s.Store.UndoStatus(r.Context(), r.PathValue("id"))
+	o, err := s.db().UndoStatus(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -475,7 +520,7 @@ func (s *Server) setPrice(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	o, err := s.Store.SetPrice(r.Context(), r.PathValue("id"), body.DiagnosisAmount, body.RepairAmount)
+	o, err := s.db().SetPrice(r.Context(), r.PathValue("id"), body.DiagnosisAmount, body.RepairAmount)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -501,7 +546,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	st, err := s.Store.SaveSettings(r.Context(), body.Name, parsed, body.Address)
+	st, err := s.db().SaveSettings(r.Context(), body.Name, parsed, body.Address)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -515,7 +560,7 @@ func (s *Server) uploadLogo(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	if err := s.Store.SetLogo(r.Context(), name); err != nil {
+	if err := s.db().SetLogo(r.Context(), name); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -523,7 +568,7 @@ func (s *Server) uploadLogo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) resetLogo(w http.ResponseWriter, r *http.Request) {
-	if err := s.Store.SetLogo(r.Context(), ""); err != nil {
+	if err := s.db().SetLogo(r.Context(), ""); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -539,7 +584,7 @@ func (s *Server) uploadPhoto(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	if _, err := s.Store.AddPhoto(r.Context(), r.PathValue("id"), name); err != nil {
+	if _, err := s.db().AddPhoto(r.Context(), r.PathValue("id"), name); err != nil {
 		if base := filepath.Base(name); base != "" && base != "." && base != string(filepath.Separator) {
 			_ = os.Remove(filepath.Join(s.DataDir, "uploads", base))
 		}
@@ -553,7 +598,7 @@ func (s *Server) deletePhoto(w http.ResponseWriter, r *http.Request) {
 	if !s.allowOrder(w, r) {
 		return
 	}
-	path, err := s.Store.DeletePhoto(r.Context(), r.PathValue("id"), r.PathValue("photoId"))
+	path, err := s.db().DeletePhoto(r.Context(), r.PathValue("id"), r.PathValue("photoId"))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -574,7 +619,7 @@ func (s *Server) uploadSiteImage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	if err := s.Store.AddImage(r.Context(), kind, r.URL.Query().Get("label"), name); err != nil {
+	if err := s.db().AddImage(r.Context(), kind, r.URL.Query().Get("label"), name); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -582,7 +627,7 @@ func (s *Server) uploadSiteImage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteImage(w http.ResponseWriter, r *http.Request) {
-	path, err := s.Store.DeleteImage(r.Context(), r.PathValue("id"))
+	path, err := s.db().DeleteImage(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -598,7 +643,7 @@ func (s *Server) shopImages(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) shopReviews(w http.ResponseWriter, r *http.Request) {
-	list, err := s.Store.Reviews(r.Context(), false)
+	list, err := s.db().Reviews(r.Context(), false)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -616,7 +661,7 @@ func (s *Server) createReview(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	rev, err := s.Store.AddReview(r.Context(), body.Name, body.Body, body.Stars, body.OrderID)
+	rev, err := s.db().AddReview(r.Context(), body.Name, body.Body, body.Stars, body.OrderID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -631,7 +676,7 @@ func (s *Server) linkReview(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	rev, err := s.Store.LinkReview(r.Context(), r.PathValue("id"), body.OrderID)
+	rev, err := s.db().LinkReview(r.Context(), r.PathValue("id"), body.OrderID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -645,7 +690,7 @@ func (s *Server) adminStats(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	list, err := s.Store.MasterStats(r.Context(), from, to)
+	list, err := s.db().MasterStats(r.Context(), from, to)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -664,7 +709,7 @@ func (s *Server) publishReview(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	if err := s.Store.PublishReview(r.Context(), r.PathValue("id"), body.Published); err != nil {
+	if err := s.db().PublishReview(r.Context(), r.PathValue("id"), body.Published); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -698,7 +743,7 @@ func (s *Server) saveUpload(r *http.Request) (string, error) {
 }
 
 func (s *Server) allowOrder(w http.ResponseWriter, r *http.Request) bool {
-	o, err := s.Store.OrderByID(r.Context(), r.PathValue("id"), true)
+	o, err := s.db().OrderByID(r.Context(), r.PathValue("id"), true)
 	if err != nil {
 		writeErr(w, err)
 		return false
@@ -715,8 +760,8 @@ func (s *Server) deleteOrder(w http.ResponseWriter, r *http.Request) {
 	if !s.allowOrder(w, r) {
 		return
 	}
-	paths, _ := s.Store.PhotoPaths(r.Context(), r.PathValue("id"))
-	if err := s.Store.DeleteOrder(r.Context(), r.PathValue("id")); err != nil {
+	paths, _ := s.db().PhotoPaths(r.Context(), r.PathValue("id"))
+	if err := s.db().DeleteOrder(r.Context(), r.PathValue("id")); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -735,7 +780,7 @@ func (s *Server) assignOrder(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	o, err := s.Store.AssignOrder(r.Context(), r.PathValue("id"), body.UserID)
+	o, err := s.db().AssignOrder(r.Context(), r.PathValue("id"), body.UserID)
 	if err != nil {
 		writeErr(w, err)
 		return

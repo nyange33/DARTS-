@@ -47,6 +47,8 @@ func NewApp(backend *run.App) *App {
 	base := "http://127.0.0.1:8741"
 	if backend != nil && strings.TrimSpace(backend.ServerURL) != "" {
 		base = strings.TrimRight(backend.ServerURL, "/")
+	} else if cfgURL := strings.TrimSpace(configServerURL()); cfgURL != "" {
+		base = strings.TrimRight(cfgURL, "/")
 	}
 	return &App{
 		backend: backend,
@@ -55,7 +57,26 @@ func NewApp(backend *run.App) *App {
 	}
 }
 
-func (a *App) startup(ctx context.Context) { a.ctx = ctx }
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+	go a.retryLoop()
+}
+
+func (a *App) retryLoop() {
+	tick := time.NewTicker(10 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-a.ctx.Done():
+			return
+		case <-tick.C:
+			st := a.ConnectionStatus()
+			if !st.OK {
+				_ = a.RetryConnection()
+			}
+		}
+	}
+}
 
 func (a *App) AssetBase() string { return a.base }
 

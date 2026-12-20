@@ -135,7 +135,19 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 	return s, nil
 }
 
-func (s *Store) Close() { s.pool.Close() }
+func (s *Store) Close() {
+	if s == nil || s.pool == nil {
+		return
+	}
+	s.pool.Close()
+}
+
+func (s *Store) Ping(ctx context.Context) error {
+	if s == nil || s.pool == nil {
+		return errors.New("нет базы")
+	}
+	return s.pool.Ping(ctx)
+}
 
 func (s *Store) migrate(ctx context.Context) error {
 	var err error
@@ -884,6 +896,37 @@ func (s *Store) SaveSettings(ctx context.Context, name, color, address string) (
 		return Settings{}, err
 	}
 	return s.Settings(ctx)
+}
+
+// SeedCompany подставляет название и адрес с установки, только пока стоят пустые значения по умолчанию.
+func (s *Store) SeedCompany(ctx context.Context, name, address string) error {
+	st, err := s.Settings(ctx)
+	if err != nil {
+		return err
+	}
+	name = strings.TrimSpace(name)
+	address = strings.TrimSpace(address)
+	nextName, nextAddr := st.Name, st.Address
+	if name != "" && (st.Name == "" || st.Name == "DARTS") {
+		if utf8.RuneCountInString(name) > 24 {
+			name = string([]rune(name)[:24])
+		}
+		nextName = name
+	}
+	if address != "" && st.Address == "" {
+		if utf8.RuneCountInString(address) > 200 {
+			address = string([]rune(address)[:200])
+		}
+		nextAddr = address
+	}
+	if nextName == st.Name && nextAddr == st.Address {
+		return nil
+	}
+	if nextName == "" {
+		nextName = st.Name
+	}
+	_, err = s.pool.Exec(ctx, `UPDATE settings SET name = $1, address = $2 WHERE id = 1`, nextName, nextAddr)
+	return err
 }
 
 func (s *Store) ShopKey(ctx context.Context) (string, error) {

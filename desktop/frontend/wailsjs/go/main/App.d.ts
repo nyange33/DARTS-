@@ -40,3 +40,7 @@ export function DeleteWorker(id: string): Promise<void>;
 export function SupportChats(): Promise<any>;
 export function SupportMessages(id: string): Promise<any>;
 export function PostSupportMessage(id: string, body: string): Promise<any>;
+export function ConnectionStatus(): Promise<{ ok: boolean; reason: string }>;
+export function RetryConnection(): Promise<{ ok: boolean; reason: string }>;
+export function ConnectionSettings(): Promise<{ host: string; port: string; user: string; password: string; name: string; serverUrl: string }>;
+export function SaveConnectionSettings(host: string, port: string, user: string, password: string, name: string, serverUrl: string): Promise<{ ok: boolean; reason: string }>;
